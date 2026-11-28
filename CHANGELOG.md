@@ -1,3 +1,10 @@
+# [2.29.0](https://github.com/mascarell/rapi-bot/compare/v2.28.0...v2.29.0) (2026-11-28)
+
+
+### Features
+
+* **chat:** move grims' pick to a dm picker and exempt where beta from the spam limit ([#281](https://github.com/mascarell/rapi-bot/issues/281)) ([1fa0af8](https://github.com/mascarell/rapi-bot/commit/1fa0af88bfd8d860d8ac44536f76dfff3785b0a6))
+
 # [2.28.0](https://github.com/mascarell/rapi-bot/compare/v2.27.0...v2.28.0) (2026-11-28)
 
 
