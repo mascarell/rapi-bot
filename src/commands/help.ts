@@ -25,6 +25,8 @@ export function chatCommandNames(): string[] {
     for (const cmd of Object.values(chatCommands)) {
         // "sounds like…" exists only so the ellipsis character also works.
         if (cmd.name.includes('…')) continue;
+        // Commands that only work in one place aren't advertised everywhere.
+        if (cmd.unlisted) continue;
         names.add(cmd.name);
     }
     return [...names].sort((a, b) => a.localeCompare(b));

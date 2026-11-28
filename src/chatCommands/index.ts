@@ -1,11 +1,13 @@
 import { CommandRegistry, MessageCommand } from './types.js';
 import { mediaCommands } from './mediaCommands.js';
+import { whereBetaCommands } from './whereBeta.js';
 
 /**
  * All chat commands (message-based, not slash commands)
  */
 export const chatCommands: CommandRegistry = {
     ...mediaCommands,
+    ...whereBetaCommands,
 };
 
 /**

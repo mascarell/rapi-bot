@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   isModerator,
+  isModeratorMember,
   MOD_REQUIRED_MESSAGE,
   checkModPermission,
   requireModPermission,
@@ -56,6 +57,30 @@ describe('permissionHelpers.ts', () => {
       } as any,
       reply: vi.fn().mockResolvedValue(undefined)
     };
+  });
+
+  describe('isModeratorMember', () => {
+    function member(opts: { id?: string; perms?: bigint[]; roleNames?: string[] }) {
+      const roles = (opts.roleNames ?? []).map((name) => ({ name }));
+      return {
+        id: opts.id ?? 'user-123',
+        guild: { ownerId: 'owner-123' },
+        permissions: { has: (p: bigint) => (opts.perms ?? []).includes(p) },
+        roles: { cache: { some: (fn: (role: { name: string }) => boolean) => roles.some(fn) } }
+      } as any;
+    }
+
+    it('is true for the owner, Administrator, Timeout Members and a mods role', () => {
+      expect(isModeratorMember(member({ id: 'owner-123' }))).toBe(true);
+      expect(isModeratorMember(member({ perms: [PermissionFlagsBits.Administrator] }))).toBe(true);
+      expect(isModeratorMember(member({ perms: [PermissionFlagsBits.ModerateMembers] }))).toBe(true);
+      expect(isModeratorMember(member({ roleNames: ['fan', 'MODS'] }))).toBe(true);
+    });
+
+    it('is false for everyone else', () => {
+      expect(isModeratorMember(member({}))).toBe(false);
+      expect(isModeratorMember(member({ perms: [PermissionFlagsBits.ManageMessages], roleNames: ['fan'] }))).toBe(false);
+    });
   });
 
   describe('isModerator / checkModPermission', () => {

@@ -29,6 +29,7 @@ import { handleCouponButton } from './commands/redeem.js';
 import { COUPON_BUTTON_PREFIX } from './services/couponAnnouncementService.js';
 import { initializeServices } from './bootstrap/serviceInitializer.js';
 import { chatCommands } from './chatCommands/index.js';
+import { handleWhereBetaInteraction, WHERE_BETA_ID_PREFIX } from './chatCommands/whereBeta.js';
 
 // Destructure utility functions
 const {
@@ -374,6 +375,12 @@ async function initDiscordBot() {
                 // Buttons under coupon posts in game channels. Every other
                 // button is answered by the collector that created it.
                 await handleCouponButton(interaction);
+            } else if (
+                (interaction.isButton() || interaction.isStringSelectMenu()) &&
+                interaction.customId.startsWith(`${WHERE_BETA_ID_PREFIX}:`)
+            ) {
+                // The `where beta` post and Grims' picker, also routed by id.
+                await handleWhereBetaInteraction(interaction);
             }
         });
 

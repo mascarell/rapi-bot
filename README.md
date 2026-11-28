@@ -60,6 +60,7 @@ bun run start
 - 35+ fun response commands (media and text), listed by `/help`
 - Work in any channel; unlimited in `#rapi-bot`, 3 per hour elsewhere (servers without a `#rapi-bot` channel have no limit)
 - Moderators in the home server add gifs to the `booba?` / `booty?` pools with `/mod media add`
+- `where beta` (home server only, one channel): Rapi pings the developer with a dry remark and a gif. **Agree with Rapi** counts one vote per member per post and keeps an all-time total in S3; **Grims' pick** lets one named member privately choose a follow-up gif and send it, once per post. One post per minute per channel. Moderators can dry-run it in the preview channel, where nobody is pinged and votes aren't saved. Ids, cooldown, gifs and lines are in `src/utils/data/whereBetaConfig.ts`
 
 ### 6. **Server Rules**
 - `/rules` shows the home server's rules there; other servers get a pointer to their own `#rules` channel
@@ -74,6 +75,7 @@ src/
 │   └── tests/         # Command tests
 ├── chatCommands/      # Message-based chat commands
 │   ├── mediaCommands.ts
+│   ├── whereBeta.ts   # `where beta` and its buttons
 │   ├── types.ts
 │   └── utils/
 ├── handlers/          # Event handlers (messages, interactions)

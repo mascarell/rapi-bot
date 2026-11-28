@@ -10,6 +10,7 @@ import { getRandomCdnMediaUrl } from '../utils/cdn/mediaManager.js';
 import { findRoleByName, logError, isMessageCommand } from '../utils/util.js';
 import { logger } from '../utils/logger.js';
 import { getUptimeService } from '../services/uptimeService.js';
+import { isWhereBetaTrigger, WHERE_BETA_CONFIG } from '../utils/data/whereBetaConfig.js';
 
 const PRE = '/';
 const DEFAULT_IMAGE_EXTENSIONS = ['.gif', '.png', '.jpg', '.webp'] as const;
@@ -79,8 +80,10 @@ export async function handleMessage(msg: Message, bot: CustomClient): Promise<vo
         ? msg.content.slice(PRE.length).trim().split(/\s+/)
         : [strippedContent];
 
-    const command = args.shift()?.toLowerCase();
-    if (!command) return;
+    const typed = args.shift()?.toLowerCase();
+    if (!typed) return;
+    // "Where beta??" and its other spellings are all the one command.
+    const command = isWhereBetaTrigger(typed) ? WHERE_BETA_CONFIG.COMMAND_NAME : typed;
 
     // Check if command exists
     const matchedCommand = bot.commands.get(command);
@@ -89,6 +92,10 @@ export async function handleMessage(msg: Message, bot: CustomClient): Promise<vo
     if (!matchedCommand || !chatCommand || chatCommand.name.toLowerCase() !== command) {
         return;
     }
+
+    // A command tied to a place (e.g. `where beta`) stays silent everywhere
+    // else, before the spam limit counts it.
+    if (chatCommand.canRun && !chatCommand.canRun(msg)) return;
 
     try {
         const ignoredRole = findRoleByName(msg.guild, 'Grounded');

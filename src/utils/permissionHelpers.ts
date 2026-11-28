@@ -47,6 +47,21 @@ export function isModerator(
 }
 
 /**
+ * The same moderator rule as `isModerator`, for a member outside an
+ * interaction (e.g. the author of a chat message).
+ */
+export function isModeratorMember(member: GuildMember): boolean {
+  if (member.id === member.guild.ownerId) return true;
+  if (
+    member.permissions.has(PermissionFlagsBits.Administrator) ||
+    member.permissions.has(PermissionFlagsBits.ModerateMembers)
+  ) {
+    return true;
+  }
+  return member.roles.cache.some((role) => role.name.toLowerCase() === 'mods');
+}
+
+/**
  * Check if a user is a moderator (see `isModerator`: owner, Administrator,
  * Timeout Members, or a `mods` role). Async for backwards compatibility; no
  * member fetch is needed.

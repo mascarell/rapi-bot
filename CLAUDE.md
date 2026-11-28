@@ -329,6 +329,7 @@ const logoUrl = ASSET_URLS.nikke.logo;
 - Processes `messageCreate` and `messageUpdate` events
 - Sensitive terms checking
 - Chat commands run in any channel. Outside `#rapi-bot` they're limited to 3 per hour (`ChatCommandRateLimiter`; 8 blocked tries in an hour is a 5-minute timeout); `#rapi-bot` is unlimited. A guild with no `#rapi-bot` channel has no limit. Chat command names are matched by `name` (e.g. `booba?`), not registry key
+- `where beta` (`chatCommands/whereBeta.ts`, config in `utils/data/whereBetaConfig.ts`) is the one chat command tied to a place: its `canRun` makes the message handler ignore it in silence, before the spam limit, outside the home server's live channel (anyone) and preview channel (moderators; no ping, votes kept in memory only). `unlisted` keeps it out of `/help`. The handler normalises `Where beta??` to the command name. Buttons and the picker menu use `wb:<action>:<mode>[:<postId>[:<gifKey>]]` custom ids routed globally in `discord.ts`, so they survive a restart; the mode in the id must match the channel. Agrees (one per member per post, no toggle) and the one-gif-per-post claim live in `whereBetaVotesService` (`data/where-beta/where-beta-votes.json`, writes serialised by a promise chain). Every picker step re-checks that the member is Grims
 - Chat command execution
 - URL embed fix integration
 

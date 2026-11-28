@@ -2,11 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ChannelType } from 'discord.js';
 
 const execute = vi.fn();
+const canRun = vi.fn();
 
 vi.mock('../../chatCommands/index.js', () => ({
-    getChatCommand: vi.fn((name: string) =>
-        name === 'booba?' || name === 'ccp rules' ? { name, execute } : undefined
-    ),
+    getChatCommand: vi.fn((name: string) => {
+        if (name === 'where beta') return { name, execute, canRun };
+        return name === 'booba?' || name === 'ccp rules' ? { name, execute } : undefined;
+    }),
 }));
 vi.mock('../../utils/sensitiveTermsChecker.js', () => ({ checkSensitiveTerms: vi.fn() }));
 vi.mock('../../services/slurModerationService.js', () => ({
@@ -37,6 +39,7 @@ vi.mock('../../utils/chatCommandRateLimiter.js', () => ({
 
 import { ChatCommandRateLimiter } from '../../utils/chatCommandRateLimiter.js';
 import { handleMessage } from '../messageHandler';
+import { WHERE_BETA_CONFIG } from '../../utils/data/whereBetaConfig';
 
 const RAPI_BOT_CHANNEL_ID = '100000000000000001';
 const OTHER_CHANNEL_ID = '100000000000000002';
@@ -67,6 +70,7 @@ function setup(opts: { content: string; inChannel: 'rapi-bot' | 'general'; guild
         commands: new Map([
             ['booba?', { name: 'booba?', execute }],
             ['ccp rules', { name: 'ccp rules', execute }],
+            [WHERE_BETA_CONFIG.COMMAND_NAME, { name: WHERE_BETA_CONFIG.COMMAND_NAME, execute }],
         ]),
     };
     return { msg, bot };
@@ -145,5 +149,48 @@ describe('handleMessage chat command gating', () => {
         expect(msg.reply).toHaveBeenCalledWith({
             content: expect.stringContaining('too frequently'),
         });
+    });
+});
+
+describe('handleMessage and a command tied to a place (where beta)', () => {
+    beforeEach(() => {
+        execute.mockReset();
+        canRun.mockReset().mockReturnValue(true);
+        vi.mocked(ChatCommandRateLimiter.check).mockReset().mockReturnValue(true);
+    });
+
+    it.each(['where beta', 'Where beta??', 'WHERE BETA!', '  where beta?  '])(
+        'runs the command for %j, through the spam limit like any other',
+        async content => {
+            const { msg, bot } = setup({ content, inChannel: 'general', guildHasRapiBot: true });
+            await handleMessage(msg, bot);
+            expect(canRun).toHaveBeenCalledWith(msg);
+            expect(ChatCommandRateLimiter.check)
+                .toHaveBeenCalledWith(msg.guild.id, msg.author.id, WHERE_BETA_CONFIG.COMMAND_NAME);
+            expect(execute).toHaveBeenCalledTimes(1);
+        }
+    );
+
+    it('does nothing, and counts nothing, where the command says it cannot run', async () => {
+        canRun.mockReturnValue(false);
+        const { msg, bot } = setup({ content: 'where beta?', inChannel: 'general', guildHasRapiBot: true });
+        await handleMessage(msg, bot);
+        expect(execute).not.toHaveBeenCalled();
+        expect(ChatCommandRateLimiter.check).not.toHaveBeenCalled();
+        expect(msg.reply).not.toHaveBeenCalled();
+    });
+
+    it('does not run when the member is over the spam limit', async () => {
+        vi.mocked(ChatCommandRateLimiter.check).mockReturnValue(false);
+        const { msg, bot } = setup({ content: 'where beta', inChannel: 'general', guildHasRapiBot: true });
+        await handleMessage(msg, bot);
+        expect(execute).not.toHaveBeenCalled();
+    });
+
+    it('leaves longer sentences alone', async () => {
+        const { msg, bot } = setup({ content: 'so where beta at', inChannel: 'general', guildHasRapiBot: true });
+        await handleMessage(msg, bot);
+        expect(canRun).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
     });
 });
