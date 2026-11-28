@@ -177,6 +177,7 @@ describe('WhereBetaVotesService', () => {
         }
         const s3 = fakeS3({
             schemaVersion: 1,
+            timesAsked: 3,
             totalAgrees: WHERE_BETA_CONFIG.MAX_TRACKED_POSTS,
             posts,
             lastUpdated: '2026-01-01T00:00:00.000Z',
@@ -190,6 +191,74 @@ describe('WhereBetaVotesService', () => {
         expect(after.posts['old-1']).toBeDefined();
         expect(after.posts.newest.voters).toEqual(['user-1']);
         expect(after.totalAgrees).toBe(WHERE_BETA_CONFIG.MAX_TRACKED_POSTS + 1);
+        expect(after.timesAsked).toBe(3);
+    });
+
+    describe('times asked', () => {
+        it('starts at zero and is saved next to the votes on every ask', async () => {
+            const s3 = fakeS3();
+            expect(await service.getCounts()).toEqual({ timesAsked: 0, totalAgrees: 0 });
+
+            expect(await service.recordAsk()).toEqual({ timesAsked: 1, totalAgrees: 0 });
+            await service.agree(live(), 'user-1');
+            expect(await service.recordAsk()).toEqual({ timesAsked: 2, totalAgrees: 1 });
+
+            expect(s3.puts.every(put => put.Key === WHERE_BETA_CONFIG.S3_VOTES_KEY)).toBe(true);
+            expect(saved(s3)).toMatchObject({ timesAsked: 2, totalAgrees: 1 });
+            expect(saved(s3).posts['post-1'].voters).toEqual(['user-1']);
+        });
+
+        it('continues from the saved number after a restart', async () => {
+            fakeS3();
+            await service.recordAsk();
+            service.reset();
+            expect(await service.recordAsk()).toEqual({ timesAsked: 2, totalAgrees: 0 });
+        });
+
+        it('reads a document saved before the counter existed as zero', async () => {
+            const s3 = fakeS3();
+            s3.stored = JSON.stringify({ schemaVersion: 1, totalAgrees: 4, posts: {}, lastUpdated: '' });
+            expect(await service.getCounts()).toEqual({ timesAsked: 0, totalAgrees: 4 });
+            expect(await service.recordAsk()).toEqual({ timesAsked: 1, totalAgrees: 4 });
+        });
+
+        it('loses neither asks nor votes when they arrive together', async () => {
+            const s3 = fakeS3(null, { putDelayMs: 2 });
+
+            const asks = await Promise.all([
+                service.recordAsk(),
+                service.agree(live(), 'user-1'),
+                service.recordAsk(),
+                service.agree(live(), 'user-2'),
+                service.recordAsk(),
+            ]);
+
+            expect(saved(s3)).toMatchObject({ timesAsked: 3, totalAgrees: 2 });
+            expect([asks[0], asks[2], asks[4]].map((a: any) => a.timesAsked)).toEqual([1, 2, 3]);
+        });
+
+        it('is not changed by reading, voting, or preview', async () => {
+            const s3 = fakeS3();
+            await service.recordAsk();
+            await service.getCounts();
+            await service.agree(live(), 'user-1');
+            await service.agree(preview(), 'mod-1');
+            await service.claimPick(preview());
+            expect(saved(s3).timesAsked).toBe(1);
+        });
+
+        it('does not count an ask that failed to save', async () => {
+            fakeS3();
+            await service.recordAsk();
+            const working = send.getMockImplementation()!;
+            send.mockImplementation(async (command: any) => {
+                if (command.constructor.name === 'PutObjectCommand') throw new Error('S3 is down');
+                return working(command);
+            });
+            await expect(service.recordAsk()).rejects.toThrow('S3 is down');
+            send.mockImplementation(working);
+            expect(await service.recordAsk()).toEqual({ timesAsked: 2, totalAgrees: 0 });
+        });
     });
 
     describe('preview', () => {

@@ -49,7 +49,7 @@ export const WHERE_BETA_CONFIG = {
         { key: 'skirt', label: 'Skirt', path: 'commands/whereBeta/picks/femboy_skirt.gif' },
     ] as readonly WhereBetaGif[],
 
-    /** Agree votes, as one JSON document. */
+    /** The ask counter and the agree votes, as one JSON document. */
     S3_VOTES_KEY: isDevelopment
         ? 'data/where-beta/dev-where-beta-votes.json'
         : 'data/where-beta/where-beta-votes.json',
@@ -58,6 +58,8 @@ export const WHERE_BETA_CONFIG = {
     MAX_TRACKED_POSTS: 200,
 
     EMBED_TITLE: 'Where beta?',
+    /** Name of the embed field showing how many times it has been asked. */
+    ASKED_FIELD_NAME: 'Beta requests filed',
     EMBED_COLOR: 0xE74C3C,
     AGREE_EMOJI: '👍',
     AGREE_LABEL: 'Agree with Rapi',
@@ -66,23 +68,43 @@ export const WHERE_BETA_CONFIG = {
 } as const;
 
 /**
- * Rapi's lines. `{target}` becomes a mention of the developer; inside an embed
- * that shows his name without pinging him (the ping is in the message itself).
+ * Rapi's lines; one is picked at random per post.
+ *
+ * A line may use two optional placeholders (see `formatWhereBetaLine`):
+ * - `{dev}`: a mention of the developer. Inside an embed it shows his name
+ *   without pinging him (the ping is in the message itself).
+ * - `{count}`: how many times `where beta` has been asked, this time included.
+ *   A line with `{count}` is skipped when the count can't be read.
  */
 export const WHERE_BETA_LINES: readonly string[] = [
-    'Commander, Shift Up shipped a new event, a collab and three Nikkes this week. {target} shipped a commit message.',
-    'Intel report: the beta remains classified. Possibly because it does not exist.',
-    "I've seen Rapture advance faster than this release.",
-    'Status report on the beta, Commander: no change. As with the previous forty reports.',
-    'Shift Up completed an anniversary event in the time {target} spent renaming a variable.',
-    'Commander, I asked {target} for an estimate. I was told "soon". I have logged it beside the other "soon"s.',
-    'The Ark was built faster than this beta. I checked the records.',
-    'Shift Up delays a patch by one day and apologises with ten pulls. {target} has not offered a single gem.',
-    'Reconnaissance complete. No beta found on the surface, in the Ark, or in the repository.',
-    'Commander, {target} assures me the beta is "almost done". By that measure, so is the war with the Rapture.',
-    'Shift Up has a full development team. {target} has one keyboard and, apparently, no deadline.',
-    'I have fought alongside mass-produced Nikkes with faster release cycles. Awaiting the beta, {target}.',
+    'Commander. Shift Up ships a new event every two weeks. {dev} has shipped zero betas in the same window. I checked twice.',
+    '{dev}, Shift Up built NIKKE *and* Stellar Blade. You built a channel full of people asking where the beta is.',
+    "Anniversary update: on time. Summer event: on time. Collab: on time. {dev}'s beta: loading.",
+    "Shift Up's dev note is out. {dev}'s is two words long, and both of them are 'soon'.",
+    'Shift Up compensates for extended maintenance with gems. {dev} compensates with silence.',
+    "Extended maintenance? No, Commander. That's just {dev}'s normal release schedule.",
+    'Status report: the beta has sat in the Outpost so long, Anis started charging it rent.',
+    "I ran the beta through the Simulation Room. It didn't load.",
+    'Neon asked if the beta has more firepower. I told her it has more delays.',
+    "Syuen would have sold the beta by now. Twice. {dev} hasn't even sold us a date.",
+    'Shifty refused to announce this one, Commander. She only announces things that exist.',
+    'Recon complete. No beta detected in this sector. Possibly a Lost Relic.',
+    "Red Hood held off the Rapture alone. {dev} can't hold off a version bump.",
+    "The beta's pity is at 200 pulls, and we still don't have it.",
+    "Even Anis gets out of bed on payday. What's your excuse, {dev}?",
+    'The Rapture advance faster than this release.',
+    'Beta request #{count} logged, {dev}. Filed with the other ones. In the bin.',
+    'This channel has asked {count} times. The Rapture have attacked fewer times this month.',
+    '{count} requests, Commander. At this point the beta is a Raid Boss, and {dev} is the one hiding from it.',
+    "I'm a Nikke, {dev}. I follow orders. Here's one: ship the beta. Request #{count}.",
 ];
+
+/** Fill a line's `{dev}` and `{count}` placeholders. Either may be absent or repeated. */
+export function formatWhereBetaLine(line: string, values: { count: number | null }): string {
+    return line
+        .replace(/\{dev\}/g, `<@${WHERE_BETA_CONFIG.TARGET_USER_ID}>`)
+        .replace(/\{count\}/g, values.count === null ? '?' : String(values.count));
+}
 
 /** `where beta`, any case, with optional trailing `?` and `!`. */
 const TRIGGER = /^where\s+beta[?!]*$/i;

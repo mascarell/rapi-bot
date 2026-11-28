@@ -27,9 +27,10 @@ import {
     StringSelectMenuInteraction,
 } from 'discord.js';
 import { CommandRegistry } from './types.js';
-import { getWhereBetaVotesService, WhereBetaPostRef } from '../services/whereBetaVotesService.js';
+import { getWhereBetaVotesService, WhereBetaCounts, WhereBetaPostRef } from '../services/whereBetaVotesService.js';
 import {
     findWhereBetaGif,
+    formatWhereBetaLine,
     WHERE_BETA_CONFIG,
     WHERE_BETA_LINES,
     WhereBetaGif,
@@ -89,10 +90,19 @@ export function canRunWhereBeta(msg: Message): boolean {
     return whereBetaModeForMessage(msg) !== null && !onCooldown(msg.channel.id);
 }
 
-/** A random line, with the developer's mention filled in. */
-export function pickWhereBetaLine(random: () => number = Math.random): string {
-    const line = WHERE_BETA_LINES[Math.floor(random() * WHERE_BETA_LINES.length)] ?? WHERE_BETA_LINES[0];
-    return line.replace(/\{target\}/g, TARGET_MENTION);
+/**
+ * A random line with its placeholders filled in. `count` is how many times
+ * the beta has been asked for; without it, lines that quote it are left out.
+ */
+export function pickWhereBetaLine(
+    count: number | null,
+    random: () => number = Math.random,
+    lines: readonly string[] = WHERE_BETA_LINES,
+): string {
+    const usable = count === null ? lines.filter(line => !line.includes('{count}')) : lines;
+    const pool = usable.length > 0 ? usable : lines;
+    const line = pool[Math.floor(random() * pool.length)] ?? pool[0];
+    return formatWhereBetaLine(line, { count });
 }
 
 /** Live pings the developer and nobody else; preview pings nobody. */
@@ -103,9 +113,13 @@ function mentionsFor(mode: WhereBetaMode): MessageMentionOptions {
 }
 
 function footerText(mode: WhereBetaMode, totalAgrees: number | null): string {
-    const total = totalAgrees === null ? '' : `All-time agrees: ${totalAgrees}`;
-    const preview = mode === 'preview' ? 'Preview: no ping, votes not saved' : '';
-    return [total, preview].filter(Boolean).join(' · ');
+    const total = totalAgrees === null
+        ? ''
+        : totalAgrees === 1
+            ? '1 Commander agrees with Rapi'
+            : `${totalAgrees} Commanders agree with Rapi`;
+    const preview = mode === 'preview' ? 'Preview' : '';
+    return [preview, total].filter(Boolean).join(' · ');
 }
 
 /** The two buttons under the post, with the post's current agree count. */
@@ -124,14 +138,24 @@ export function buildPostRow(mode: WhereBetaMode, agreeCount: number): ActionRow
     );
 }
 
-/** Rapi's post: the mention, the remark, the gif and the buttons. */
-export function buildWhereBetaPost(mode: WhereBetaMode, totalAgrees: number | null, line = pickWhereBetaLine()) {
+/**
+ * Rapi's post: the mention, the remark, how many times it's been asked, the
+ * gif and the buttons. `counts` is null when S3 couldn't be reached.
+ */
+export function buildWhereBetaPost(
+    mode: WhereBetaMode,
+    counts: WhereBetaCounts | null,
+    line = pickWhereBetaLine(counts?.timesAsked ?? null),
+) {
     const embed = new EmbedBuilder()
         .setColor(WHERE_BETA_CONFIG.EMBED_COLOR)
         .setTitle(WHERE_BETA_CONFIG.EMBED_TITLE)
         .setDescription(line)
         .setImage(whereBetaMainGifUrl());
-    const footer = footerText(mode, totalAgrees);
+    if (counts) {
+        embed.addFields({ name: WHERE_BETA_CONFIG.ASKED_FIELD_NAME, value: String(counts.timesAsked), inline: true });
+    }
+    const footer = footerText(mode, counts?.totalAgrees ?? null);
     if (footer) embed.setFooter({ text: footer });
 
     return {
@@ -196,15 +220,18 @@ export const whereBetaCommands: CommandRegistry = {
             if (!mode || onCooldown(msg.channel.id)) return;
             lastPost.set(msg.channel.id, Date.now());
 
-            // The count is decoration: post without it rather than not at all.
-            let total: number | null = null;
+            // A live post is counted first, so it shows its own number. Preview
+            // only reads. The numbers are decoration: if S3 is unreachable the
+            // post goes out without them rather than not at all.
+            const votes = getWhereBetaVotesService();
+            let counts: WhereBetaCounts | null = null;
             try {
-                total = await getWhereBetaVotesService().getTotalAgrees();
+                counts = mode === 'live' ? await votes.recordAsk() : await votes.getCounts();
             } catch (error) {
-                logger.warning`[whereBeta] Couldn't read the agree total: ${error}`;
+                logger.warning`[whereBeta] Couldn't ${mode === 'live' ? 'count this ask' : 'read the counts'}: ${error}`;
             }
 
-            await msg.reply(buildWhereBetaPost(mode, total));
+            await msg.reply(buildWhereBetaPost(mode, counts));
         },
     },
 };

@@ -1,8 +1,9 @@
 /**
  * Where Beta Votes Service
  *
- * Who agreed with Rapi on each `where beta` post, the all-time number of
- * agrees, and whether Grims has already sent his gif for a post. Kept as one
+ * How many times `where beta` has been asked, who agreed with Rapi on each
+ * post, the all-time number of agrees, and whether Grims has already sent his
+ * gif for a post. Kept as one
  * JSON document in S3. Preview posts are tracked in memory only, so a
  * moderator's dry run never changes the saved numbers.
  */
@@ -25,6 +26,8 @@ export interface WhereBetaPostVotes {
 
 export interface WhereBetaVotesData {
     schemaVersion: number;
+    /** Live posts Rapi has made. Preview and cooldown-ignored messages don't count. */
+    timesAsked: number;
     /** Every agree ever counted, including on posts no longer tracked. */
     totalAgrees: number;
     /** Keyed by the id of Rapi's post. */
@@ -36,6 +39,12 @@ export interface WhereBetaPostRef {
     messageId: string;
     channelId: string;
     mode: WhereBetaMode;
+}
+
+/** The two running numbers shown on a post. */
+export interface WhereBetaCounts {
+    timesAsked: number;
+    totalAgrees: number;
 }
 
 export interface AgreeResult {
@@ -68,6 +77,25 @@ class WhereBetaVotesService {
     /** All-time agrees across every live post. */
     async getTotalAgrees(): Promise<number> {
         return (await this.getData()).totalAgrees;
+    }
+
+    /** The running numbers as they stand, without changing them. */
+    async getCounts(): Promise<WhereBetaCounts> {
+        const { timesAsked, totalAgrees } = await this.getData();
+        return { timesAsked, totalAgrees };
+    }
+
+    /**
+     * Count one live `where beta` and save it. Returns the numbers including
+     * this one, so the post it is counted for can show them.
+     */
+    async recordAsk(): Promise<WhereBetaCounts> {
+        return this.withLock(async () => {
+            const data = await this.getData();
+            data.timesAsked++;
+            await this.saveData(data);
+            return { timesAsked: data.timesAsked, totalAgrees: data.totalAgrees };
+        });
     }
 
     /**
@@ -244,6 +272,7 @@ class WhereBetaVotesService {
     private normalise(raw: Partial<WhereBetaVotesData>): WhereBetaVotesData {
         return {
             schemaVersion: raw.schemaVersion ?? CURRENT_SCHEMA_VERSION,
+            timesAsked: raw.timesAsked ?? 0,
             totalAgrees: raw.totalAgrees ?? 0,
             posts: raw.posts ?? {},
             lastUpdated: raw.lastUpdated ?? new Date().toISOString(),
@@ -253,6 +282,7 @@ class WhereBetaVotesService {
     private defaultData(): WhereBetaVotesData {
         return {
             schemaVersion: CURRENT_SCHEMA_VERSION,
+            timesAsked: 0,
             totalAgrees: 0,
             posts: {},
             lastUpdated: new Date().toISOString(),

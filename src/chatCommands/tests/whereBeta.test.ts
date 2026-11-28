@@ -30,6 +30,7 @@ import {
 import { getChatCommand } from '../index';
 import { getWhereBetaVotesService } from '../../services/whereBetaVotesService';
 import {
+    formatWhereBetaLine,
     isWhereBetaTrigger,
     WHERE_BETA_CONFIG as CONFIG,
     WHERE_BETA_LINES,
@@ -89,7 +90,11 @@ function interact(customId: string, opts: {
     values?: string[];
 } = {}) {
     const channelId = opts.channelId ?? CONFIG.LIVE_CHANNEL_ID;
-    const post = buildWhereBetaPost(whereBetaModeFor(CONFIG.GUILD_ID, channelId) ?? 'live', 0, 'A line.');
+    const post = buildWhereBetaPost(
+        whereBetaModeFor(CONFIG.GUILD_ID, channelId) ?? 'live',
+        { timesAsked: 47, totalAgrees: 0 },
+        'A line.',
+    );
     return {
         customId,
         user: { id: opts.userId ?? MEMBER_ID },
@@ -115,6 +120,10 @@ const json = (builder: any) => builder.toJSON();
 /** The buttons of a post or of an `update` payload. */
 const buttons = (payload: any) => json(payload.components.at(-1)).components;
 const storedVotes = (s3: { stored: string | null }) => JSON.parse(s3.stored ?? '{}');
+/** A votes document as S3 holds it. */
+const document = (timesAsked: number, totalAgrees: number) =>
+    JSON.stringify({ schemaVersion: 1, timesAsked, totalAgrees, posts: {}, lastUpdated: '' });
+const askedField = (embed: any) => (embed.fields ?? []).find((f: any) => f.name === CONFIG.ASKED_FIELD_NAME);
 
 let s3: ReturnType<typeof fakeS3>;
 
@@ -202,21 +211,22 @@ describe('the post', () => {
         const post = msg.reply.mock.calls[0][0];
         expect(post.content).toBe(TARGET);
         expect(post.allowedMentions).toEqual({ parse: [], repliedUser: false });
-        expect(json(post.embeds[0]).footer.text).toContain('Preview');
+        expect(json(post.embeds[0]).footer.text).toBe('Preview · 0 Commanders agree with Rapi');
         expect(buttons(post).map((b: any) => b.custom_id)).toEqual(['wb:agree:preview', 'wb:pick:preview']);
     });
 
     it('carries a line, the gif, the all-time total and both buttons', async () => {
-        s3.stored = JSON.stringify({ schemaVersion: 1, totalAgrees: 12, posts: {}, lastUpdated: '' });
+        s3.stored = document(46, 12);
         const msg = message();
 
         await command.execute(msg);
 
         const post = msg.reply.mock.calls[0][0];
         const embed = json(post.embeds[0]);
-        expect(WHERE_BETA_LINES.map(l => l.replace(/\{target\}/g, TARGET))).toContain(embed.description);
+        expect(WHERE_BETA_LINES.map(l => formatWhereBetaLine(l, { count: 47 }))).toContain(embed.description);
+        expect(embed.description).not.toMatch(/\{\w+\}/);
         expect(embed.image.url).toBe(`https://cdn.example.com/${CONFIG.MAIN_GIF_PATH}`);
-        expect(embed.footer.text).toBe('All-time agrees: 12');
+        expect(embed.footer.text).toBe('12 Commanders agree with Rapi');
         expect(embed.footer.text).not.toContain('Preview');
         const [agree, pick] = buttons(post);
         expect(agree).toMatchObject({
@@ -235,22 +245,173 @@ describe('the post', () => {
 
         const post = msg.reply.mock.calls[0][0];
         expect(post.content).toBe(TARGET);
-        expect(json(post.embeds[0]).footer).toBeUndefined();
+        expect(post.allowedMentions).toEqual({ users: [CONFIG.TARGET_USER_ID], repliedUser: false });
+        const embed = json(post.embeds[0]);
+        expect(embed.footer).toBeUndefined();
+        expect(embed.fields).toBeUndefined();
+        // No count to quote, so no line that quotes one.
+        const withoutCount = WHERE_BETA_LINES.filter(l => !l.includes('{count}'));
+        expect(withoutCount.map(l => formatWhereBetaLine(l, { count: null }))).toContain(embed.description);
     });
 
-    it('has 10 to 12 distinct lines, each short enough for an embed', () => {
-        expect(WHERE_BETA_LINES.length).toBeGreaterThanOrEqual(10);
-        expect(WHERE_BETA_LINES.length).toBeLessThanOrEqual(12);
-        expect(new Set(WHERE_BETA_LINES).size).toBe(WHERE_BETA_LINES.length);
-        for (const line of WHERE_BETA_LINES) expect(line.length).toBeLessThan(300);
+    it('has the 20 approved lines, none repeated', () => {
+        expect(WHERE_BETA_LINES).toHaveLength(20);
+        expect(new Set(WHERE_BETA_LINES).size).toBe(20);
     });
 
-    it('fills the mention into a line and reaches every line', () => {
-        const first = pickWhereBetaLine(() => 0);
-        const last = pickWhereBetaLine(() => 0.999999);
-        expect(first).toBe(WHERE_BETA_LINES[0].replace(/\{target\}/g, TARGET));
-        expect(last).toBe(WHERE_BETA_LINES.at(-1)!.replace(/\{target\}/g, TARGET));
-        expect(first).not.toContain('{target}');
+    it.each(WHERE_BETA_LINES.map((line, i) => [i + 1, line] as const))(
+        'line %i is non-empty, fits an embed description and has nothing unfilled',
+        (_, line) => {
+            expect(line.trim().length).toBeGreaterThan(0);
+            // The largest count the line will plausibly ever carry.
+            for (const count of [1, 47, Number.MAX_SAFE_INTEGER]) {
+                const filled = formatWhereBetaLine(line, { count });
+                expect(filled.trim().length).toBeGreaterThan(0);
+                expect(filled.length).toBeLessThanOrEqual(4096);
+                expect(filled).not.toMatch(/\{[^}]*\}/);
+            }
+        }
+    );
+
+    it('keeps the italics in the Stellar Blade line', () => {
+        expect(WHERE_BETA_LINES[1]).toContain('NIKKE *and* Stellar Blade');
+    });
+
+    it('uses only the two documented placeholders, and some line uses each', () => {
+        const used = new Set(WHERE_BETA_LINES.flatMap(l => l.match(/\{\w+\}/g) ?? []));
+        expect([...used].sort()).toEqual(['{count}', '{dev}']);
+    });
+});
+
+describe('line placeholders', () => {
+    it('fills {dev} with the mention and {count} with the running count', () => {
+        expect(formatWhereBetaLine('Request {count}, {dev}.', { count: 47 })).toBe(`Request 47, ${TARGET}.`);
+    });
+
+    it('fills a placeholder every time it appears', () => {
+        expect(formatWhereBetaLine('{dev} {count} {dev} {count}', { count: 3 })).toBe(`${TARGET} 3 ${TARGET} 3`);
+    });
+
+    it('leaves a line without placeholders, and unknown braces, alone', () => {
+        expect(formatWhereBetaLine('No beta.', { count: 5 })).toBe('No beta.');
+        expect(formatWhereBetaLine('{target} {Count} {}', { count: 5 })).toBe('{target} {Count} {}');
+    });
+
+    it('picks across the whole array and fills what it picked', () => {
+        const lines = ['first {dev}', 'middle', 'last {count}'];
+        expect(pickWhereBetaLine(9, () => 0, lines)).toBe(`first ${TARGET}`);
+        expect(pickWhereBetaLine(9, () => 0.5, lines)).toBe('middle');
+        expect(pickWhereBetaLine(9, () => 0.999999, lines)).toBe('last 9');
+    });
+
+    it('skips lines that quote the count when the count is unknown', () => {
+        const lines = ['asked {count} times', 'plain {dev}'];
+        for (const roll of [0, 0.5, 0.999999]) {
+            expect(pickWhereBetaLine(null, () => roll, lines)).toBe(`plain ${TARGET}`);
+        }
+    });
+
+    it('never leaves a raw placeholder, even if every line quotes the count', () => {
+        expect(pickWhereBetaLine(null, () => 0, ['asked {count} times'])).toBe('asked ? times');
+    });
+
+    it('fills every shipped line completely', () => {
+        for (const line of WHERE_BETA_LINES) {
+            expect(formatWhereBetaLine(line, { count: 47 })).not.toMatch(/\{\w*\}/);
+        }
+    });
+});
+
+describe('times asked', () => {
+    it('counts a live post, saves it, and shows the new number on that post', async () => {
+        s3.stored = document(46, 12);
+        const msg = message();
+
+        await command.execute(msg);
+
+        expect(storedVotes(s3)).toMatchObject({ timesAsked: 47, totalAgrees: 12 });
+        expect(s3.puts).toHaveLength(1);
+        expect(s3.puts[0].Key).toBe(CONFIG.S3_VOTES_KEY);
+        const embed = json(msg.reply.mock.calls[0][0].embeds[0]);
+        expect(askedField(embed)).toMatchObject({ name: 'Beta requests filed', value: '47' });
+    });
+
+    it('saves the count before the post is sent', async () => {
+        const order: string[] = [];
+        const working = send.getMockImplementation()!;
+        send.mockImplementation(async (cmd: any) => {
+            if (cmd.constructor.name === 'PutObjectCommand') order.push('saved');
+            return working(cmd);
+        });
+        const msg = message();
+        msg.reply.mockImplementation(async () => { order.push('posted'); return {}; });
+
+        await command.execute(msg);
+
+        expect(order).toEqual(['saved', 'posted']);
+    });
+
+    it('starts at 1 and goes up by one per post', async () => {
+        vi.useFakeTimers();
+        const values: string[] = [];
+        for (let i = 0; i < 3; i++) {
+            const msg = message();
+            await command.execute(msg);
+            values.push(askedField(json(msg.reply.mock.calls[0][0].embeds[0])).value);
+            vi.advanceTimersByTime(CONFIG.COOLDOWN_MS);
+        }
+        expect(values).toEqual(['1', '2', '3']);
+        expect(storedVotes(s3).timesAsked).toBe(3);
+    });
+
+    it('hands the new number to a line that quotes it', async () => {
+        s3.stored = document(46, 0);
+        const spy = vi.spyOn(Math, 'random').mockReturnValue(
+            (WHERE_BETA_LINES.findIndex(l => l.includes('{count}')) + 0.5) / WHERE_BETA_LINES.length
+        );
+        const msg = message();
+
+        await command.execute(msg);
+        spy.mockRestore();
+
+        expect(json(msg.reply.mock.calls[0][0].embeds[0]).description).toContain('47');
+    });
+
+    it('does not count a preview, but shows the current number', async () => {
+        s3.stored = document(46, 12);
+        const msg = message({ ...inPreview, moderator: true });
+
+        await command.execute(msg);
+
+        expect(s3.puts).toHaveLength(0);
+        expect(storedVotes(s3).timesAsked).toBe(46);
+        expect(askedField(json(msg.reply.mock.calls[0][0].embeds[0])).value).toBe('46');
+    });
+
+    it('does not count a message ignored during the cooldown', async () => {
+        await command.execute(message());
+        const ignored = message();
+
+        await command.execute(ignored);
+
+        expect(ignored.reply).not.toHaveBeenCalled();
+        expect(storedVotes(s3).timesAsked).toBe(1);
+        expect(s3.puts).toHaveLength(1);
+    });
+
+    it('does not count messages in places where the command does nothing', async () => {
+        await command.execute(message({ ...inPreview }));
+        await command.execute(message({ channelId: OTHER_CHANNEL_ID, moderator: true }));
+        await command.execute(message({ guildId: OTHER_GUILD_ID }));
+        expect(s3.puts).toHaveLength(0);
+    });
+
+    it('stays on the post when someone agrees', async () => {
+        const press = interact('wb:agree:live');
+        await handleWhereBetaInteraction(press);
+        const embed = json(press.update.mock.calls[0][0].embeds[0]);
+        expect(askedField(embed).value).toBe('47');
+        expect(embed.footer.text).toBe('1 Commander agrees with Rapi');
     });
 });
 
@@ -336,7 +497,7 @@ describe('Agree with Rapi', () => {
         const update = press.update.mock.calls[0][0];
         expect(buttons(update)[0].label).toBe(`${CONFIG.AGREE_LABEL} · 1`);
         expect(buttons(update).map((b: any) => b.custom_id)).toEqual(['wb:agree:live', 'wb:pick:live']);
-        expect(json(update.embeds[0]).footer.text).toBe('All-time agrees: 1');
+        expect(json(update.embeds[0]).footer.text).toBe('1 Commander agrees with Rapi');
         expect(json(update.embeds[0]).description).toBe('A line.');
         // An edit must not touch the mention.
         expect(update.content).toBeUndefined();
@@ -365,7 +526,7 @@ describe('Agree with Rapi', () => {
 
         expect(buttons(second.update.mock.calls[0][0])[0].label).toBe(`${CONFIG.AGREE_LABEL} · 2`);
         expect(buttons(otherPost.update.mock.calls[0][0])[0].label).toBe(`${CONFIG.AGREE_LABEL} · 1`);
-        expect(json(otherPost.update.mock.calls[0][0].embeds[0]).footer.text).toBe('All-time agrees: 3');
+        expect(json(otherPost.update.mock.calls[0][0].embeds[0]).footer.text).toBe('3 Commanders agree with Rapi');
     });
 
     it('loses no vote when several members click at once', async () => {
@@ -380,14 +541,14 @@ describe('Agree with Rapi', () => {
     });
 
     it('in preview, updates the button but saves nothing', async () => {
-        s3.stored = JSON.stringify({ schemaVersion: 1, totalAgrees: 7, posts: {}, lastUpdated: '' });
+        s3.stored = document(3, 7);
         const press = interact('wb:agree:preview', inPreview);
 
         await handleWhereBetaInteraction(press);
 
         const update = press.update.mock.calls[0][0];
         expect(buttons(update)[0].label).toBe(`${CONFIG.AGREE_LABEL} · 1`);
-        expect(json(update.embeds[0]).footer.text).toBe('All-time agrees: 7 · Preview: no ping, votes not saved');
+        expect(json(update.embeds[0]).footer.text).toBe('Preview · 7 Commanders agree with Rapi');
         expect(s3.puts).toHaveLength(0);
 
         const again = interact('wb:agree:preview', inPreview);
