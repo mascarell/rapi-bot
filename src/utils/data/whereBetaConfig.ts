@@ -13,7 +13,7 @@ const isDevelopment = process.env.NODE_ENV === 'development';
 export type WhereBetaMode = 'live' | 'preview';
 
 export interface WhereBetaGif {
-    /** Short id carried in button custom ids. Letters, digits and `_` only. */
+    /** Short stable id. Letters, digits and `_` only. */
     key: string;
     /** Name shown in the picker. */
     label: string;
@@ -28,21 +28,24 @@ export const WHERE_BETA_CONFIG = {
     GUILD_ID: HOME_GUILD_ID,
     /** Anyone can trigger it here, and the developer is pinged. */
     LIVE_CHANNEL_ID: '1092610373682729111',
-    /** Moderators only. Same post, no ping, votes not saved. */
+    /** Moderators only. Same post, no ping, votes not saved; the picker goes to the moderator. */
     PREVIEW_CHANNEL_ID: '1054762541387096124',
 
     /** The developer being asked about the beta. */
     TARGET_USER_ID: '240538847434244098',
-    /** The only member who may choose the follow-up gif. */
+    /** The member Rapi DMs the gif picker to after a live post; only he may use it. */
     GRIMS_USER_ID: '206171752143912960',
 
     /** One post per channel in this window, so the ping can't be spammed. */
     COOLDOWN_MS: 60_000,
 
+    /** Grims gets at most one picker DM in this window; live posts inside it send none. */
+    GRIMS_DM_COOLDOWN_MS: 5 * 60_000,
+
     /** Image on the main post. */
     MAIN_GIF_PATH: 'commands/whereBeta/grims_target_vanilla.gif',
 
-    /** What Grims can pick from, in menu order. */
+    /** What Grims can pick from, one per page of the picker, in this order. */
     GRIMS_GIFS: [
         { key: 'maid', label: 'Maid', path: 'commands/whereBeta/picks/femboy_maid.gif' },
         { key: 'maid_ragequit', label: 'Maid ragequit', path: 'commands/whereBeta/picks/femboy_maid_ragequit.gif' },
@@ -125,10 +128,6 @@ export function whereBetaModeFor(guildId: string | null | undefined, channelId: 
 /** CDN URL of the image on the main post. */
 export function whereBetaMainGifUrl(): string {
     return getCdnUrl(WHERE_BETA_CONFIG.MAIN_GIF_PATH);
-}
-
-export function findWhereBetaGif(key: string): WhereBetaGif | undefined {
-    return WHERE_BETA_CONFIG.GRIMS_GIFS.find(gif => gif.key === key);
 }
 
 /** CDN URL of one of Grims' gifs. */

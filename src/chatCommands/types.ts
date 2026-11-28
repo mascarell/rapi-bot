@@ -12,6 +12,11 @@ export interface MessageCommand {
      * message is ignored in silence and doesn't count against the spam limit.
      */
     canRun?: (msg: Message) => boolean;
+    /**
+     * Not counted by the chat command spam limit, for a command that has its
+     * own spam control (e.g. a per-channel cooldown).
+     */
+    exemptFromRateLimit?: boolean;
     /** Left out of `/help`, e.g. because it only works in one server. */
     unlisted?: boolean;
 }

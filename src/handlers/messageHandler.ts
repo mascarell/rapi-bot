@@ -94,7 +94,7 @@ export async function handleMessage(msg: Message, bot: CustomClient): Promise<vo
     }
 
     // A command tied to a place (e.g. `where beta`) stays silent everywhere
-    // else, before the spam limit counts it.
+    // else.
     if (chatCommand.canRun && !chatCommand.canRun(msg)) return;
 
     try {
@@ -108,8 +108,9 @@ export async function handleMessage(msg: Message, bot: CustomClient): Promise<vo
 
         // Chat commands work in every channel. Outside #rapi-bot they share the
         // spam limit; #rapi-bot is unlimited. A guild without a #rapi-bot channel
-        // has no limit at all: there's nowhere to send people.
-        if (!isRapiBotChannel && rapiBotChannelId) {
+        // has no limit at all: there's nowhere to send people. A command can
+        // also opt out when it limits itself (`exemptFromRateLimit`).
+        if (!isRapiBotChannel && rapiBotChannelId && !chatCommand.exemptFromRateLimit) {
             const guildId = msg.guild.id;
             const userId = msg.author.id;
 

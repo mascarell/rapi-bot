@@ -6,7 +6,7 @@ const canRun = vi.fn();
 
 vi.mock('../../chatCommands/index.js', () => ({
     getChatCommand: vi.fn((name: string) => {
-        if (name === 'where beta') return { name, execute, canRun };
+        if (name === 'where beta') return { name, execute, canRun, exemptFromRateLimit: true };
         return name === 'booba?' || name === 'ccp rules' ? { name, execute } : undefined;
     }),
 }));
@@ -157,16 +157,16 @@ describe('handleMessage and a command tied to a place (where beta)', () => {
         execute.mockReset();
         canRun.mockReset().mockReturnValue(true);
         vi.mocked(ChatCommandRateLimiter.check).mockReset().mockReturnValue(true);
+        vi.mocked(ChatCommandRateLimiter.getViolationCount).mockReset().mockReturnValue(0);
     });
 
     it.each(['where beta', 'Where beta??', 'WHERE BETA!', '  where beta?  '])(
-        'runs the command for %j, through the spam limit like any other',
+        'runs the command for %j without counting it against the spam limit',
         async content => {
             const { msg, bot } = setup({ content, inChannel: 'general', guildHasRapiBot: true });
             await handleMessage(msg, bot);
             expect(canRun).toHaveBeenCalledWith(msg);
-            expect(ChatCommandRateLimiter.check)
-                .toHaveBeenCalledWith(msg.guild.id, msg.author.id, WHERE_BETA_CONFIG.COMMAND_NAME);
+            expect(ChatCommandRateLimiter.check).not.toHaveBeenCalled();
             expect(execute).toHaveBeenCalledTimes(1);
         }
     );
@@ -180,11 +180,37 @@ describe('handleMessage and a command tied to a place (where beta)', () => {
         expect(msg.reply).not.toHaveBeenCalled();
     });
 
-    it('does not run when the member is over the spam limit', async () => {
+    it('never reaches the limiter, the warning or the timeout, however often it is posted', async () => {
+        // A limiter that would refuse everything and report a member far past the timeout trigger.
         vi.mocked(ChatCommandRateLimiter.check).mockReturnValue(false);
-        const { msg, bot } = setup({ content: 'where beta', inChannel: 'general', guildHasRapiBot: true });
-        await handleMessage(msg, bot);
-        expect(execute).not.toHaveBeenCalled();
+        vi.mocked(ChatCommandRateLimiter.getViolationCount).mockReturnValue(99);
+        const timeout = vi.fn();
+
+        for (let i = 0; i < 10; i++) {
+            const { msg, bot } = setup({ content: 'where beta', inChannel: 'general', guildHasRapiBot: true });
+            msg.member.timeout = timeout;
+            await handleMessage(msg, bot);
+            expect(msg.reply).not.toHaveBeenCalled();
+        }
+
+        expect(execute).toHaveBeenCalledTimes(10);
+        expect(ChatCommandRateLimiter.check).not.toHaveBeenCalled();
+        expect(ChatCommandRateLimiter.getViolationCount).not.toHaveBeenCalled();
+        expect(timeout).not.toHaveBeenCalled();
+    });
+
+    it('still limits every other chat command in the same channel', async () => {
+        const first = setup({ content: 'booba?', inChannel: 'general', guildHasRapiBot: true });
+        await handleMessage(first.msg, first.bot);
+        expect(ChatCommandRateLimiter.check)
+            .toHaveBeenCalledWith(first.msg.guild.id, first.msg.author.id, 'booba?');
+        expect(execute).toHaveBeenCalledTimes(1);
+
+        vi.mocked(ChatCommandRateLimiter.check).mockReturnValue(false);
+        const blocked = setup({ content: 'booba?', inChannel: 'general', guildHasRapiBot: true });
+        await handleMessage(blocked.msg, blocked.bot);
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(blocked.msg.reply).toHaveBeenCalledWith({ content: expect.stringContaining('too frequently') });
     });
 
     it('leaves longer sentences alone', async () => {

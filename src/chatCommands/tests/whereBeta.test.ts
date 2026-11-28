@@ -1,10 +1,10 @@
 /**
- * The `where beta` chat command and its buttons. S3 is a fake bucket; the
- * votes service on top of it is the real one. Messages and interactions are
+ * The `where beta` chat command, its Agree button and the picker Rapi DMs
+ * afterwards. S3 is a fake bucket; the votes service on top of it is the real one. Messages and interactions are
  * scripted objects in the style of redeemCouponButton.test.ts.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { MessageFlags, PermissionFlagsBits } from 'discord.js';
+import { ComponentType, MessageFlags, PermissionFlagsBits } from 'discord.js';
 
 vi.stubEnv('CDN_DOMAIN_URL', 'https://cdn.example.com');
 
@@ -13,18 +13,24 @@ vi.mock('../../utils/cdn/config', () => ({
     s3Client: { send: (...args: unknown[]) => send(...args) },
     S3_BUCKET: 'test-bucket',
 }));
+const warnings = vi.fn();
 vi.mock('../../utils/logger.js', () => ({
-    logger: new Proxy({}, { get: () => () => undefined }),
+    logger: new Proxy({}, {
+        get: (_, level) => (level === 'warning' ? (...args: unknown[]) => warnings(...args) : () => undefined),
+    }),
 }));
 
 import {
-    buildPicker,
+    buildPickerPage,
+    buildPickPost,
     buildWhereBetaPost,
     canRunWhereBeta,
     handleWhereBetaInteraction,
     parseWhereBetaId,
+    PickerTarget,
     pickWhereBetaLine,
     resetWhereBetaCooldowns,
+    validatePicker,
     whereBetaCommands,
 } from '../whereBeta';
 import { getChatCommand } from '../index';
@@ -42,6 +48,9 @@ const OTHER_GUILD_ID = '300000000000000001';
 const OTHER_CHANNEL_ID = '100000000000000002';
 const MEMBER_ID = '200000000000000001';
 const POST_ID = '400000000000000001';
+const OTHER_POST_ID = '400000000000000002';
+const DM_CHANNEL_ID = '500000000000000001';
+const POST_URL = `https://discord.com/channels/${CONFIG.GUILD_ID}/${CONFIG.LIVE_CHANNEL_ID}/${POST_ID}`;
 const ephemeral = { flags: MessageFlags.Ephemeral };
 
 const command = whereBetaCommands.whereBeta;
@@ -67,29 +76,36 @@ function fakeS3() {
 }
 
 function message(opts: { guildId?: string; channelId?: string; moderator?: boolean } = {}) {
+    const grimsSend = vi.fn().mockResolvedValue({});
     return {
         guild: { id: opts.guildId ?? CONFIG.GUILD_ID },
         channel: { id: opts.channelId ?? CONFIG.LIVE_CHANNEL_ID },
-        author: { id: MEMBER_ID, bot: false },
+        author: { id: MEMBER_ID, bot: false, send: vi.fn().mockResolvedValue({}) },
+        client: { users: { fetch: vi.fn(async (id: string) => ({ id, send: grimsSend })) } },
+        /** What Grims is sent, once the client has looked him up. */
+        grimsSend,
         member: {
             id: MEMBER_ID,
             guild: { ownerId: 'owner-1' },
             permissions: { has: (p: bigint) => opts.moderator === true && p === PermissionFlagsBits.ModerateMembers },
             roles: { cache: { some: () => false } },
         },
-        reply: vi.fn().mockResolvedValue({}),
+        reply: vi.fn().mockResolvedValue({ id: POST_ID, url: POST_URL }),
     } as any;
 }
 
-/** A press on a button, or a menu choice when `values` is given. */
+/**
+ * A press on a button: on the post by default, or in a DM with `inDm`.
+ * `target` is the channel the client hands back when asked for one by id.
+ */
 function interact(customId: string, opts: {
     userId?: string;
-    guildId?: string;
+    guildId?: string | null;
     channelId?: string;
     messageId?: string;
-    values?: string[];
 } = {}) {
     const channelId = opts.channelId ?? CONFIG.LIVE_CHANNEL_ID;
+    const target = { isSendable: () => true, send: vi.fn().mockResolvedValue({}) };
     const post = buildWhereBetaPost(
         whereBetaModeFor(CONFIG.GUILD_ID, channelId) ?? 'live',
         { timesAsked: 47, totalAgrees: 0 },
@@ -98,12 +114,12 @@ function interact(customId: string, opts: {
     return {
         customId,
         user: { id: opts.userId ?? MEMBER_ID },
-        guildId: opts.guildId ?? CONFIG.GUILD_ID,
+        guildId: 'guildId' in opts ? opts.guildId : CONFIG.GUILD_ID,
         channelId,
         channel: { isSendable: () => true, send: vi.fn().mockResolvedValue({}) },
+        client: { channels: { fetch: vi.fn(async () => target) } },
+        target,
         message: { id: opts.messageId ?? POST_ID, embeds: post.embeds.map(e => e.toJSON()) },
-        values: opts.values,
-        isStringSelectMenu: () => opts.values !== undefined,
         replied: false,
         deferred: false,
         reply: vi.fn(async function (this: any) { this.replied = true; }),
@@ -114,11 +130,31 @@ function interact(customId: string, opts: {
     } as any;
 }
 
-const grims = { userId: CONFIG.GRIMS_USER_ID };
 const inPreview = { channelId: CONFIG.PREVIEW_CHANNEL_ID };
+const inDm = { guildId: null, channelId: DM_CHANNEL_ID };
+const grimsInDm = { ...inDm, userId: CONFIG.GRIMS_USER_ID };
+const modInDm = { ...inDm, userId: MEMBER_ID };
+/** The picker Grims gets for a live post, and the one a moderator gets for a preview. */
+const livePicker: PickerTarget = {
+    mode: 'live',
+    channelId: CONFIG.LIVE_CHANNEL_ID,
+    postId: POST_ID,
+    userId: CONFIG.GRIMS_USER_ID,
+};
+const previewPicker: PickerTarget = {
+    mode: 'preview',
+    channelId: CONFIG.PREVIEW_CHANNEL_ID,
+    postId: POST_ID,
+    userId: MEMBER_ID,
+};
+/** A picker custom id, written out the way the format is documented. */
+const pickerId = (action: string, t: PickerTarget, page: number) =>
+    `wb:${action}:${t.mode}:${t.channelId}:${t.postId}:${t.userId}:${page}`;
 const json = (builder: any) => builder.toJSON();
-/** The buttons of a post or of an `update` payload. */
+/** The buttons of a post or of an `update` payload (its last row). */
 const buttons = (payload: any) => json(payload.components.at(-1)).components;
+/** Every button of a message, across its rows. */
+const allButtons = (payload: any) => payload.components.flatMap((row: any) => json(row).components);
 const storedVotes = (s3: { stored: string | null }) => JSON.parse(s3.stored ?? '{}');
 /** A votes document as S3 holds it. */
 const document = (timesAsked: number, totalAgrees: number) =>
@@ -129,6 +165,7 @@ let s3: ReturnType<typeof fakeS3>;
 
 beforeEach(() => {
     send.mockReset();
+    warnings.mockReset();
     s3 = fakeS3();
     getWhereBetaVotesService().reset();
     resetWhereBetaCooldowns();
@@ -153,6 +190,7 @@ describe('trigger', () => {
         expect(getChatCommand(CONFIG.COMMAND_NAME)).toBe(command);
         expect(command.unlisted).toBe(true);
         expect(command.canRun).toBe(canRunWhereBeta);
+        expect(command.exemptFromRateLimit).toBe(true);
     });
 });
 
@@ -212,10 +250,10 @@ describe('the post', () => {
         expect(post.content).toBe(TARGET);
         expect(post.allowedMentions).toEqual({ parse: [], repliedUser: false });
         expect(json(post.embeds[0]).footer.text).toBe('Preview · 0 Commanders agree with Rapi');
-        expect(buttons(post).map((b: any) => b.custom_id)).toEqual(['wb:agree:preview', 'wb:pick:preview']);
+        expect(buttons(post).map((b: any) => b.custom_id)).toEqual(['wb:agree:preview']);
     });
 
-    it('carries a line, the gif, the all-time total and both buttons', async () => {
+    it('carries a line, the gif, the all-time total and the Agree button', async () => {
         s3.stored = document(46, 12);
         const msg = message();
 
@@ -228,13 +266,12 @@ describe('the post', () => {
         expect(embed.image.url).toBe(`https://cdn.example.com/${CONFIG.MAIN_GIF_PATH}`);
         expect(embed.footer.text).toBe('12 Commanders agree with Rapi');
         expect(embed.footer.text).not.toContain('Preview');
-        const [agree, pick] = buttons(post);
-        expect(agree).toMatchObject({
+        expect(buttons(post)).toHaveLength(1);
+        expect(buttons(post)[0]).toMatchObject({
             custom_id: 'wb:agree:live',
             label: `${CONFIG.AGREE_LABEL} · 0`,
             emoji: { name: CONFIG.AGREE_EMOJI },
         });
-        expect(pick).toMatchObject({ custom_id: 'wb:pick:live', label: CONFIG.PICK_LABEL, emoji: { name: CONFIG.PICK_EMOJI } });
     });
 
     it('still posts when the total cannot be read', async () => {
@@ -455,26 +492,54 @@ describe('cooldown', () => {
 });
 
 describe('custom ids', () => {
-    it('parses every id the command creates', () => {
-        expect(parseWhereBetaId('wb:agree:live')).toMatchObject({ action: 'agree', mode: 'live' });
-        expect(parseWhereBetaId('wb:pick:preview')).toMatchObject({ action: 'pick', mode: 'preview' });
-        expect(parseWhereBetaId(`wb:select:live:${POST_ID}`)).toMatchObject({ action: 'select', postId: POST_ID });
-        expect(parseWhereBetaId(`wb:send:live:${POST_ID}:maid_ragequit`))
-            .toEqual({ action: 'send', mode: 'live', postId: POST_ID, gifKey: 'maid_ragequit' });
-        expect(parseWhereBetaId('wb:cancel:live')).toMatchObject({ action: 'cancel' });
+    it('parses the post button', () => {
+        expect(parseWhereBetaId('wb:agree:live')).toEqual({ action: 'agree', mode: 'live' });
+        expect(parseWhereBetaId('wb:agree:preview')).toEqual({ action: 'agree', mode: 'preview' });
     });
 
-    it('rejects anything else', () => {
-        expect(parseWhereBetaId('coupon:copy:czn:CODE')).toBeNull();
-        expect(parseWhereBetaId('wb:explode:live')).toBeNull();
-        expect(parseWhereBetaId('wb:agree:staging')).toBeNull();
-        expect(parseWhereBetaId('wb')).toBeNull();
+    it.each(['prev', 'next', 'send', 'skip'] as const)('parses a picker %s id back into what built it', action => {
+        const page = buildPickerPage(livePicker, 2);
+        const id = allButtons(page).map((b: any) => b.custom_id).find((c: string) => c.startsWith(`wb:${action}:`));
+        expect(parseWhereBetaId(id)).toEqual({ action, target: livePicker, page: 2 });
     });
 
-    it('stays within the 100 characters Discord allows', () => {
-        const longestKey = CONFIG.GRIMS_GIFS.map(g => g.key).sort((a, b) => b.length - a.length)[0];
-        expect(`wb:send:preview:${'9'.repeat(20)}:${longestKey}`.length).toBeLessThanOrEqual(100);
-        for (const gif of CONFIG.GRIMS_GIFS) expect(gif.key).toMatch(/^[a-z0-9_]+$/);
+    it.each([
+        'coupon:copy:czn:CODE',
+        'wb',
+        'wb:page',
+        'wb:explode:live',
+        'wb:agree:staging',
+        'wb:agree:live:extra',
+        'wb:send:live',
+        `wb:send:live:${CONFIG.LIVE_CHANNEL_ID}:${POST_ID}:${CONFIG.GRIMS_USER_ID}`,
+        `wb:send:live:${CONFIG.LIVE_CHANNEL_ID}:${POST_ID}:${CONFIG.GRIMS_USER_ID}:0:extra`,
+        `wb:send:live:${CONFIG.LIVE_CHANNEL_ID}:${POST_ID}:${CONFIG.GRIMS_USER_ID}:-1`,
+        `wb:send:live:${CONFIG.LIVE_CHANNEL_ID}:${POST_ID}:${CONFIG.GRIMS_USER_ID}:one`,
+        `wb:send:live:not-a-channel:${POST_ID}:${CONFIG.GRIMS_USER_ID}:0`,
+        `wb:send:live:${CONFIG.LIVE_CHANNEL_ID}:../etc:${CONFIG.GRIMS_USER_ID}:0`,
+        `wb:send:live:${CONFIG.LIVE_CHANNEL_ID}:${POST_ID}:@everyone:0`,
+        `wb:send:staging:${CONFIG.LIVE_CHANNEL_ID}:${POST_ID}:${CONFIG.GRIMS_USER_ID}:0`,
+    ])('rejects %j', id => {
+        expect(parseWhereBetaId(id)).toBeNull();
+    });
+
+    it('stays within the 100 characters Discord allows, with the longest ids there can be', () => {
+        const longest = '9'.repeat(20); // a snowflake is a 64-bit number: 20 digits at most
+        const target: PickerTarget = { mode: 'preview', channelId: longest, postId: longest, userId: longest };
+        for (let page = 0; page < CONFIG.GRIMS_GIFS.length; page++) {
+            for (const button of allButtons(buildPickerPage(target, page))) {
+                expect(button.custom_id.length).toBeLessThanOrEqual(100);
+            }
+        }
+        // And such an id still reads back.
+        const id = allButtons(buildPickerPage(target, 0)).find((b: any) => b.custom_id.startsWith('wb:send:')).custom_id;
+        expect(parseWhereBetaId(id)).toEqual({ action: 'send', target, page: 0 });
+        expect('wb:agree:preview'.length).toBeLessThanOrEqual(100);
+    });
+
+    it('gives every button on a page its own id', () => {
+        const ids = allButtons(buildPickerPage(livePicker, 0)).map((b: any) => b.custom_id);
+        expect(new Set(ids).size).toBe(ids.length);
     });
 
     it('ignores an interaction that is not its own', async () => {
@@ -496,7 +561,7 @@ describe('Agree with Rapi', () => {
         expect(press.update).toHaveBeenCalledTimes(1);
         const update = press.update.mock.calls[0][0];
         expect(buttons(update)[0].label).toBe(`${CONFIG.AGREE_LABEL} · 1`);
-        expect(buttons(update).map((b: any) => b.custom_id)).toEqual(['wb:agree:live', 'wb:pick:live']);
+        expect(buttons(update).map((b: any) => b.custom_id)).toEqual(['wb:agree:live']);
         expect(json(update.embeds[0]).footer.text).toBe('1 Commander agrees with Rapi');
         expect(json(update.embeds[0]).description).toBe('A line.');
         // An edit must not touch the mention.
@@ -560,8 +625,9 @@ describe('Agree with Rapi', () => {
         const liveIdInPreview = interact('wb:agree:live', inPreview);
         const previewIdInLive = interact('wb:agree:preview');
         const elsewhere = interact('wb:agree:live', { guildId: OTHER_GUILD_ID });
+        const inDm = interact('wb:agree:live', { guildId: null, channelId: DM_CHANNEL_ID });
 
-        for (const press of [liveIdInPreview, previewIdInLive, elsewhere]) {
+        for (const press of [liveIdInPreview, previewIdInLive, elsewhere, inDm]) {
             await handleWhereBetaInteraction(press);
             expect(press.reply).toHaveBeenCalledWith({ content: expect.any(String), ...ephemeral });
             expect(press.update).not.toHaveBeenCalled();
@@ -578,21 +644,253 @@ describe('Agree with Rapi', () => {
         expect(press.update).not.toHaveBeenCalled();
         expect(press.reply).toHaveBeenCalledWith({ content: expect.stringContaining('something went wrong'), ...ephemeral });
     });
+
+    it('drops the retired pick button from an older post when someone agrees', async () => {
+        const press = interact('wb:agree:live');
+        await handleWhereBetaInteraction(press);
+        const ids = buttons(press.update.mock.calls[0][0]).map((b: any) => b.custom_id);
+        expect(ids.some((id: string) => id.startsWith('wb:pick'))).toBe(false);
+    });
+
+    it('answers the retired pick button on an older post without doing anything', async () => {
+        const press = interact('wb:pick:live', { userId: CONFIG.GRIMS_USER_ID });
+        await handleWhereBetaInteraction(press);
+        expect(press.reply).toHaveBeenCalledWith({ content: expect.stringContaining('retired'), ...ephemeral });
+        expect(press.client.channels.fetch).not.toHaveBeenCalled();
+    });
 });
 
-describe("Grims' pick: only Grims, on every step", () => {
-    const steps: Array<[string, string, string[] | undefined]> = [
-        ['opening the picker', 'wb:pick:live', undefined],
-        ['choosing a gif', `wb:select:live:${POST_ID}`, ['skirt']],
-        ['sending', `wb:send:live:${POST_ID}:skirt`, undefined],
-        ['cancelling', 'wb:cancel:live', undefined],
-    ];
+describe('the picker DM', () => {
+    it('goes to Grims after a live post, with the request number, a link to the post and page 1', async () => {
+        s3.stored = document(46, 0);
+        const msg = message();
 
-    it.each(steps)('turns anyone else away when %s', async (_, customId, values) => {
-        const press = interact(customId, { values });
+        await command.execute(msg);
+
+        expect(msg.client.users.fetch).toHaveBeenCalledWith(CONFIG.GRIMS_USER_ID);
+        expect(msg.grimsSend).toHaveBeenCalledTimes(1);
+        expect(msg.author.send).not.toHaveBeenCalled();
+        const dm = msg.grimsSend.mock.calls[0][0];
+        expect(dm.content).toContain('asked about again');
+        expect(dm.content).toContain('#47');
+        expect(dm.content).toContain(POST_URL);
+        expect(json(dm.embeds[0]).title).toContain('Maid (1/3)');
+        expect(parseWhereBetaId(allButtons(dm)[0].custom_id)).toMatchObject({
+            target: {
+                mode: 'live',
+                channelId: CONFIG.LIVE_CHANNEL_ID,
+                postId: POST_ID,
+                userId: CONFIG.GRIMS_USER_ID,
+            },
+            page: 0,
+        });
+    });
+
+    it('is sent after the post, not before', async () => {
+        const order: string[] = [];
+        const msg = message();
+        msg.reply.mockImplementation(async () => { order.push('post'); return { id: POST_ID, url: POST_URL }; });
+        msg.grimsSend.mockImplementation(async () => { order.push('dm'); return {}; });
+
+        await command.execute(msg);
+
+        expect(order).toEqual(['post', 'dm']);
+    });
+
+    it('leaves the public post with the Agree button only', async () => {
+        const msg = message();
+        await command.execute(msg);
+        const post = msg.reply.mock.calls[0][0];
+        expect(post.components).toHaveLength(1);
+        expect(buttons(post).map((b: any) => b.custom_id)).toEqual(['wb:agree:live']);
+    });
+
+    it('goes to the moderator who asked, not Grims, for a preview', async () => {
+        const msg = message({ ...inPreview, moderator: true });
+
+        await command.execute(msg);
+
+        expect(msg.author.send).toHaveBeenCalledTimes(1);
+        expect(msg.grimsSend).not.toHaveBeenCalled();
+        expect(msg.client.users.fetch).not.toHaveBeenCalled();
+        const dm = msg.author.send.mock.calls[0][0];
+        expect(dm.content).toContain('Preview');
+        expect(parseWhereBetaId(allButtons(dm)[0].custom_id)).toMatchObject({
+            target: { mode: 'preview', channelId: CONFIG.PREVIEW_CHANNEL_ID, postId: POST_ID, userId: MEMBER_ID },
+        });
+    });
+
+    it('falls back to a built link when the post has no url, and omits an unknown request number', async () => {
+        send.mockRejectedValue(new Error('S3 is down'));
+        const msg = message();
+        msg.reply.mockResolvedValue({ id: POST_ID });
+
+        await command.execute(msg);
+
+        const dm = msg.grimsSend.mock.calls[0][0];
+        expect(dm.content).toContain(`https://discord.com/channels/${CONFIG.GUILD_ID}/${CONFIG.LIVE_CHANNEL_ID}/${POST_ID}`);
+        expect(dm.content).not.toContain('#');
+    });
+
+    it('sends Grims at most one DM per throttle window, however many posts land in it', async () => {
+        vi.useFakeTimers();
+        const sends: number[] = [];
+        const postAt = async (advanceMs: number) => {
+            vi.advanceTimersByTime(advanceMs);
+            const msg = message();
+            await command.execute(msg);
+            expect(msg.reply).toHaveBeenCalledTimes(1); // the post always goes out
+            sends.push(msg.grimsSend.mock.calls.length);
+        };
+
+        await postAt(0);                                  // t = 0: DM
+        await postAt(CONFIG.COOLDOWN_MS);                 // inside the window: no DM
+        await postAt(CONFIG.COOLDOWN_MS);                 // still inside: no DM
+        await postAt(CONFIG.GRIMS_DM_COOLDOWN_MS - 2 * CONFIG.COOLDOWN_MS - 1); // 1 ms short: no DM
+        await postAt(CONFIG.COOLDOWN_MS);                 // past the window: DM
+
+        expect(sends).toEqual([1, 0, 0, 0, 1]);
+        expect(CONFIG.GRIMS_DM_COOLDOWN_MS).toBe(5 * 60_000);
+    });
+
+    it('does not throttle preview DMs, and a preview does not use up Grims\' window', async () => {
+        vi.useFakeTimers();
+        const first = message({ ...inPreview, moderator: true });
+        await command.execute(first);
+        vi.advanceTimersByTime(CONFIG.COOLDOWN_MS);
+        const second = message({ ...inPreview, moderator: true });
+        await command.execute(second);
+        const live = message();
+        await command.execute(live);
+
+        expect(first.author.send).toHaveBeenCalledTimes(1);
+        expect(second.author.send).toHaveBeenCalledTimes(1);
+        expect(live.grimsSend).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['his DMs are closed', (msg: any) => msg.grimsSend.mockRejectedValue(Object.assign(new Error('Cannot send messages to this user'), { code: 50007 }))],
+        ['he cannot be fetched', (msg: any) => msg.client.users.fetch.mockRejectedValue(new Error('Unknown User'))],
+    ])('still posts, and does not throw, when %s', async (_, breakDm) => {
+        const msg = message();
+        breakDm(msg);
+
+        await expect(command.execute(msg)).resolves.toBeUndefined();
+
+        expect(msg.reply).toHaveBeenCalledTimes(1);
+        expect(msg.reply.mock.calls[0][0].content).toBe(TARGET);
+        expect(storedVotes(s3).timesAsked).toBe(1);
+    });
+
+    it('logs a warning when the DM fails', async () => {
+        const msg = message();
+        msg.grimsSend.mockRejectedValue(new Error('Cannot send messages to this user'));
+        await command.execute(msg);
+        expect(warnings).toHaveBeenCalled();
+    });
+
+    it('tries again on the next post after a failed DM instead of waiting out the window', async () => {
+        vi.useFakeTimers();
+        const failing = message();
+        failing.grimsSend.mockRejectedValue(new Error('Cannot send messages to this user'));
+        await command.execute(failing);
+        vi.advanceTimersByTime(CONFIG.COOLDOWN_MS);
+        const next = message();
+
+        await command.execute(next);
+
+        expect(next.grimsSend).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends no DM for a message that was ignored', async () => {
+        const wrongChannel = message({ channelId: OTHER_CHANNEL_ID, moderator: true });
+        const notMod = message({ ...inPreview });
+        await command.execute(wrongChannel);
+        await command.execute(notMod);
+        await command.execute(message());
+        const onCooldown = message();
+        await command.execute(onCooldown);
+
+        for (const msg of [wrongChannel, notMod, onCooldown]) {
+            expect(msg.grimsSend).not.toHaveBeenCalled();
+            expect(msg.author.send).not.toHaveBeenCalled();
+        }
+    });
+});
+
+describe('the picker pages', () => {
+    it.each(CONFIG.GRIMS_GIFS.map((gif, i) => [gif.label, i, gif] as const))(
+        'shows %s on its own page as the embed image',
+        (label, index, gif) => {
+            const page = buildPickerPage(livePicker, index);
+            const embed = json(page.embeds[0]);
+            expect(embed.title).toContain(`${label} (${index + 1}/${CONFIG.GRIMS_GIFS.length})`);
+            expect(embed.image.url).toBe(`https://cdn.example.com/${gif.path}`);
+            expect(embed.thumbnail).toBeUndefined();
+            expect(embed.footer.text).toBe('3 gifs in total');
+        }
+    );
+
+    it('has ◀, the page, ▶, then Send this one and Skip, and no menu', () => {
+        const page = buildPickerPage(livePicker, 1);
+        expect(page.components).toHaveLength(2);
+        expect(allButtons(page).map((b: any) => b.label)).toEqual(['◀', 'Page 2 of 3', '▶', 'Send this one', 'Skip']);
+        expect(allButtons(page).every((b: any) => b.type === ComponentType.Button)).toBe(true);
+        expect(allButtons(page).map((b: any) => b.disabled === true)).toEqual([false, true, false, false, false]);
+    });
+
+    it('labels the three gifs as configured', () => {
+        expect(CONFIG.GRIMS_GIFS.map(g => g.label)).toEqual(['Maid', 'Maid ragequit', 'Skirt']);
+    });
+
+    it('marks a preview picker in the footer', () => {
+        expect(json(buildPickerPage(previewPicker, 0).embeds[0]).footer.text).toBe('Preview · 3 gifs in total');
+    });
+
+    const titleAfter = async (action: 'prev' | 'next', from: number) => {
+        const press = interact(pickerId(action, livePicker, from), grimsInDm);
+        await handleWhereBetaInteraction(press);
+        expect(press.update).toHaveBeenCalledTimes(1);
+        return json(press.update.mock.calls[0][0].embeds[0]).title as string;
+    };
+
+    it('▶ moves forward and wraps from the last page to the first', async () => {
+        expect(await titleAfter('next', 0)).toContain('Maid ragequit (2/3)');
+        expect(await titleAfter('next', 1)).toContain('Skirt (3/3)');
+        expect(await titleAfter('next', 2)).toContain('Maid (1/3)');
+    });
+
+    it('◀ moves back and wraps from the first page to the last', async () => {
+        expect(await titleAfter('prev', 2)).toContain('Maid ragequit (2/3)');
+        expect(await titleAfter('prev', 1)).toContain('Maid (1/3)');
+        expect(await titleAfter('prev', 0)).toContain('Skirt (3/3)');
+    });
+
+    it('carries the target through a page turn and arms Send with the page shown', async () => {
+        const press = interact(pickerId('next', previewPicker, 0), { ...modInDm });
 
         await handleWhereBetaInteraction(press);
 
+        const page = press.update.mock.calls[0][0];
+        const sendId = allButtons(page).find((b: any) => b.label === 'Send this one').custom_id;
+        expect(parseWhereBetaId(sendId)).toEqual({ action: 'send', target: previewPicker, page: 1 });
+        // Turning a page posts nothing and leaves the DM's text alone.
+        expect(page.content).toBeUndefined();
+        expect(press.client.channels.fetch).not.toHaveBeenCalled();
+        expect(s3.puts).toHaveLength(0);
+    });
+
+    it('treats an out-of-range page as wrapped, never as a missing gif', () => {
+        expect(json(buildPickerPage(livePicker, 3).embeds[0]).title).toContain('Maid (1/3)');
+        expect(json(buildPickerPage(livePicker, -1).embeds[0]).title).toContain('Skirt (3/3)');
+        expect(json(buildPickPost('live', 7).embeds[0]).image.url).toContain('femboy_maid_ragequit.gif');
+    });
+});
+
+describe('who may use a picker', () => {
+    const everyAction = ['prev', 'next', 'send', 'skip'] as const;
+
+    const expectRefused = (press: any) => {
         expect(press.reply).toHaveBeenCalledTimes(1);
         expect(press.reply).toHaveBeenCalledWith({
             content: 'Only Grims gets to choose the punishment, Commander.',
@@ -600,113 +898,82 @@ describe("Grims' pick: only Grims, on every step", () => {
         });
         expect(press.update).not.toHaveBeenCalled();
         expect(press.deferUpdate).not.toHaveBeenCalled();
-        expect(press.channel.send).not.toHaveBeenCalled();
+        expect(press.editReply).not.toHaveBeenCalled();
+        expect(press.client.channels.fetch).not.toHaveBeenCalled();
+        expect(press.target.send).not.toHaveBeenCalled();
         expect(s3.puts).toHaveLength(0);
-    });
+    };
 
-    it.each(steps)('turns the developer himself away when %s', async (_, customId, values) => {
-        const press = interact(customId, { values, userId: CONFIG.TARGET_USER_ID });
+    it.each(everyAction)('refuses %s from anyone but the member the picker was sent to', async action => {
+        const press = interact(pickerId(action, livePicker, 0), { ...inDm, userId: MEMBER_ID });
         await handleWhereBetaInteraction(press);
-        expect(press.reply).toHaveBeenCalledWith({ content: expect.stringContaining('Only Grims'), ...ephemeral });
-        expect(press.channel.send).not.toHaveBeenCalled();
+        expectRefused(press);
     });
 
-    it.each(steps)('lets Grims through when %s', async (_, customId, values) => {
-        const press = interact(customId, { values, ...grims });
+    it.each(everyAction)('refuses %s from the developer himself', async action => {
+        const press = interact(pickerId(action, livePicker, 0), { ...inDm, userId: CONFIG.TARGET_USER_ID });
         await handleWhereBetaInteraction(press);
-        const replies = press.reply.mock.calls.map((c: any[]) => c[0].content);
-        expect(replies).not.toContain('Only Grims gets to choose the punishment, Commander.');
+        expectRefused(press);
     });
-});
 
-describe("Grims' pick: the picker", () => {
-    it('opens privately with the menu, a preview of the first gif, Send it and Cancel', async () => {
-        const press = interact('wb:pick:live', grims);
-
+    it.each(everyAction)('refuses a live %s whose encoded user is not Grims, even pressed by that user', async action => {
+        const forged: PickerTarget = { ...livePicker, userId: MEMBER_ID };
+        const press = interact(pickerId(action, forged, 0), { ...inDm, userId: MEMBER_ID });
         await handleWhereBetaInteraction(press);
-
-        expect(press.reply).toHaveBeenCalledTimes(1);
-        const picker = press.reply.mock.calls[0][0];
-        expect(picker.flags).toBe(MessageFlags.Ephemeral);
-        const [first] = CONFIG.GRIMS_GIFS;
-        expect(json(picker.embeds[0]).image.url).toBe(`https://cdn.example.com/${first.path}`);
-        expect(json(picker.embeds[0]).description).toContain(first.label);
-
-        const menu = json(picker.components[0]).components[0];
-        expect(menu.custom_id).toBe(`wb:select:live:${POST_ID}`);
-        expect(menu.options.map((o: any) => o.label)).toEqual(['Maid', 'Maid ragequit', 'Skirt']);
-        expect(menu.options.map((o: any) => o.value)).toEqual(CONFIG.GRIMS_GIFS.map(g => g.key));
-        expect(menu.options.filter((o: any) => o.default).map((o: any) => o.value)).toEqual([first.key]);
-
-        expect(buttons(picker).map((b: any) => [b.label, b.custom_id])).toEqual([
-            ['Send it', `wb:send:live:${POST_ID}:${first.key}`],
-            ['Cancel', 'wb:cancel:live'],
-        ]);
-        // Opening the picker sends nothing and pings nobody.
-        expect(press.channel.send).not.toHaveBeenCalled();
+        expectRefused(press);
     });
 
-    it.each(CONFIG.GRIMS_GIFS.map(gif => [gif.label, gif] as const))(
-        'shows %s when it is selected and arms Send it with it',
-        async (_, gif) => {
-            const choice = interact(`wb:select:live:${POST_ID}`, { ...grims, values: [gif.key] });
+    it.each(everyAction)('refuses a preview %s from someone other than the moderator it was sent to', async action => {
+        const press = interact(pickerId(action, previewPicker, 0), { ...inDm, userId: CONFIG.GRIMS_USER_ID });
+        await handleWhereBetaInteraction(press);
+        expectRefused(press);
+    });
 
-            await handleWhereBetaInteraction(choice);
-
-            expect(choice.update).toHaveBeenCalledTimes(1);
-            const picker = choice.update.mock.calls[0][0];
-            expect(json(picker.embeds[0]).image.url).toBe(`https://cdn.example.com/${gif.path}`);
-            expect(json(picker.embeds[0]).description).toContain(`**${gif.label}**`);
-            const menu = json(picker.components[0]).components[0];
-            expect(menu.options.filter((o: any) => o.default).map((o: any) => o.value)).toEqual([gif.key]);
-            expect(buttons(picker)[0].custom_id).toBe(`wb:send:live:${POST_ID}:${gif.key}`);
-            expect(choice.channel.send).not.toHaveBeenCalled();
+    it.each([
+        ['an arbitrary channel in live mode', { ...livePicker, channelId: OTHER_CHANNEL_ID }, grimsInDm],
+        ['the preview channel in live mode', { ...livePicker, channelId: CONFIG.PREVIEW_CHANNEL_ID }, grimsInDm],
+        ['the live channel in preview mode', { ...previewPicker, channelId: CONFIG.LIVE_CHANNEL_ID }, modInDm],
+        ['an arbitrary channel in preview mode', { ...previewPicker, channelId: OTHER_CHANNEL_ID }, modInDm],
+    ] as const)('never posts to %s', async (_, target, presser) => {
+        for (const action of everyAction) {
+            const press = interact(pickerId(action, target, 0), presser);
+            await handleWhereBetaInteraction(press);
+            expectRefused(press);
         }
-    );
-
-    it('keeps the mode and the post through a selection in preview', async () => {
-        const choice = interact(`wb:select:preview:${POST_ID}`, { ...grims, ...inPreview, values: ['skirt'] });
-
-        await handleWhereBetaInteraction(choice);
-
-        const picker = choice.update.mock.calls[0][0];
-        expect(json(picker.components[0]).components[0].custom_id).toBe(`wb:select:preview:${POST_ID}`);
-        expect(buttons(picker).map((b: any) => b.custom_id))
-            .toEqual([`wb:send:preview:${POST_ID}:skirt`, 'wb:cancel:preview']);
     });
 
-    it('rejects a gif that is not in the config', async () => {
-        const choice = interact(`wb:select:live:${POST_ID}`, { ...grims, values: ['../secrets'] });
-        await handleWhereBetaInteraction(choice);
-        expect(choice.update).not.toHaveBeenCalled();
-        expect(choice.reply).toHaveBeenCalledWith({ content: expect.any(String), ...ephemeral });
+    it('validatePicker allows exactly the configured pairs', () => {
+        expect(validatePicker(livePicker, CONFIG.GRIMS_USER_ID)).toBe(true);
+        expect(validatePicker(previewPicker, MEMBER_ID)).toBe(true);
+        // Grims may preview too, if he is the moderator who asked.
+        expect(validatePicker({ ...previewPicker, userId: CONFIG.GRIMS_USER_ID }, CONFIG.GRIMS_USER_ID)).toBe(true);
+
+        expect(validatePicker(livePicker, MEMBER_ID)).toBe(false);
+        expect(validatePicker({ ...livePicker, userId: MEMBER_ID }, MEMBER_ID)).toBe(false);
+        expect(validatePicker({ ...livePicker, channelId: CONFIG.PREVIEW_CHANNEL_ID }, CONFIG.GRIMS_USER_ID)).toBe(false);
+        expect(validatePicker({ ...previewPicker, channelId: CONFIG.LIVE_CHANNEL_ID }, MEMBER_ID)).toBe(false);
+        expect(validatePicker({ ...previewPicker, channelId: OTHER_CHANNEL_ID }, MEMBER_ID)).toBe(false);
     });
 
-    it('Cancel closes the picker and sends nothing', async () => {
-        const cancel = interact('wb:cancel:live', grims);
-
-        await handleWhereBetaInteraction(cancel);
-
-        expect(cancel.update).toHaveBeenCalledWith({ content: expect.stringContaining('Nothing was sent'), embeds: [], components: [] });
-        expect(cancel.channel.send).not.toHaveBeenCalled();
-        expect(s3.puts).toHaveLength(0);
-    });
-
-    it('builds a picker that fits Discord limits', () => {
-        const picker = buildPicker('live', POST_ID, CONFIG.GRIMS_GIFS[0]);
-        expect(picker.components).toHaveLength(2);
-        expect(CONFIG.GRIMS_GIFS.length).toBeLessThanOrEqual(25);
+    it.each(everyAction)('lets Grims through for %s on his live picker', async action => {
+        const press = interact(pickerId(action, livePicker, 0), grimsInDm);
+        await handleWhereBetaInteraction(press);
+        expect(press.reply).not.toHaveBeenCalled();
     });
 });
 
-describe("Grims' pick: Send it", () => {
-    it('posts just the mention and the chosen gif, pinging the developer', async () => {
-        const sendIt = interact(`wb:send:live:${POST_ID}:maid_ragequit`, grims);
+describe('Send this one', () => {
+    it('posts just the mention and the gif on that page to the live channel, pinging the developer', async () => {
+        const press = interact(pickerId('send', livePicker, 1), grimsInDm);
 
-        await handleWhereBetaInteraction(sendIt);
+        await handleWhereBetaInteraction(press);
 
-        expect(sendIt.channel.send).toHaveBeenCalledTimes(1);
-        const post = sendIt.channel.send.mock.calls[0][0];
+        // Looked up through the client, by the configured id: the press came from a DM.
+        expect(press.client.channels.fetch).toHaveBeenCalledTimes(1);
+        expect(press.client.channels.fetch).toHaveBeenCalledWith(CONFIG.LIVE_CHANNEL_ID);
+        expect(press.channel.send).not.toHaveBeenCalled(); // never into the DM itself
+        expect(press.target.send).toHaveBeenCalledTimes(1);
+        const post = press.target.send.mock.calls[0][0];
         expect(post.content).toBe(TARGET);
         expect(post.allowedMentions).toEqual({ users: [CONFIG.TARGET_USER_ID], repliedUser: false });
         expect(post.embeds).toHaveLength(1);
@@ -717,93 +984,126 @@ describe("Grims' pick: Send it", () => {
         expect(post.components).toBeUndefined();
     });
 
-    it('then confirms in the picker and removes its controls', async () => {
-        const sendIt = interact(`wb:send:live:${POST_ID}:maid`, grims);
+    it('then closes the DM with a confirmation and no components', async () => {
+        const press = interact(pickerId('send', livePicker, 0), grimsInDm);
 
-        await handleWhereBetaInteraction(sendIt);
+        await handleWhereBetaInteraction(press);
 
-        expect(sendIt.deferUpdate).toHaveBeenCalledTimes(1);
-        expect(sendIt.editReply).toHaveBeenCalledWith({
+        expect(press.deferUpdate).toHaveBeenCalledTimes(1);
+        expect(press.editReply).toHaveBeenCalledWith({
             content: expect.stringContaining('**Maid**'),
             embeds: [],
             components: [],
         });
     });
 
-    it('sends the same post in preview without pinging anyone, and saves nothing', async () => {
-        const sendIt = interact(`wb:send:preview:${POST_ID}:skirt`, { ...grims, ...inPreview });
+    it("a moderator's preview Send posts in the preview channel with no ping and saves nothing", async () => {
+        const press = interact(pickerId('send', previewPicker, 2), modInDm);
 
-        await handleWhereBetaInteraction(sendIt);
+        await handleWhereBetaInteraction(press);
 
-        const post = sendIt.channel.send.mock.calls[0][0];
+        expect(press.client.channels.fetch).toHaveBeenCalledWith(CONFIG.PREVIEW_CHANNEL_ID);
+        const post = press.target.send.mock.calls[0][0];
         expect(post.content).toBe(TARGET);
         expect(post.allowedMentions).toEqual({ parse: [], repliedUser: false });
         expect(json(post.embeds[0]).image.url).toBe('https://cdn.example.com/commands/whereBeta/picks/femboy_skirt.gif');
         expect(s3.puts).toHaveLength(0);
     });
 
-    it('allows one gif per post, even after a restart', async () => {
-        await handleWhereBetaInteraction(interact(`wb:send:live:${POST_ID}:maid`, grims));
-        getWhereBetaVotesService().reset();
-
-        const second = interact(`wb:send:live:${POST_ID}:skirt`, grims);
-        await handleWhereBetaInteraction(second);
-        const reopen = interact('wb:pick:live', grims);
-        await handleWhereBetaInteraction(reopen);
-        const otherPost = interact('wb:send:live:post-2:skirt', grims);
-        await handleWhereBetaInteraction(otherPost);
-
-        expect(second.channel.send).not.toHaveBeenCalled();
-        expect(second.editReply).toHaveBeenCalledWith({
-            content: expect.stringContaining('already been delivered'),
-            embeds: [],
-            components: [],
-        });
-        expect(reopen.reply).toHaveBeenCalledWith({ content: expect.stringContaining('already been delivered'), ...ephemeral });
-        expect(otherPost.channel.send).toHaveBeenCalledTimes(1);
-    });
-
-    it('sends once when Send it is pressed twice at the same moment', async () => {
-        const a = interact(`wb:send:live:${POST_ID}:maid`, grims);
-        const b = interact(`wb:send:live:${POST_ID}:maid`, grims);
-
-        await Promise.all([handleWhereBetaInteraction(a), handleWhereBetaInteraction(b)]);
-
-        expect(a.channel.send.mock.calls.length + b.channel.send.mock.calls.length).toBe(1);
-    });
-
-    it('keeps the votes on the post when the pick is saved', async () => {
+    it('saves the claim in S3 for a live post, keeping its votes', async () => {
         await handleWhereBetaInteraction(interact('wb:agree:live'));
-        await handleWhereBetaInteraction(interact(`wb:send:live:${POST_ID}:maid`, grims));
+
+        await handleWhereBetaInteraction(interact(pickerId('send', livePicker, 0), grimsInDm));
+
         expect(storedVotes(s3).posts[POST_ID]).toMatchObject({ voters: [MEMBER_ID], pickSent: true });
         expect(storedVotes(s3).totalAgrees).toBe(1);
     });
 
-    it('gives the pick back if the gif fails to send, so Grims can retry', async () => {
-        const failing = interact(`wb:send:live:${POST_ID}:maid`, grims);
-        failing.channel.send.mockRejectedValue(new Error('Missing Permissions'));
+    it('allows one gif per post, even after a restart: the stale DM says so and closes itself', async () => {
+        await handleWhereBetaInteraction(interact(pickerId('send', livePicker, 0), grimsInDm));
+        getWhereBetaVotesService().reset();
+
+        const again = interact(pickerId('send', livePicker, 2), grimsInDm);
+        await handleWhereBetaInteraction(again);
+        const paging = interact(pickerId('next', livePicker, 0), grimsInDm);
+        await handleWhereBetaInteraction(paging);
+        const otherPost = interact(pickerId('send', { ...livePicker, postId: OTHER_POST_ID }, 2), grimsInDm);
+        await handleWhereBetaInteraction(otherPost);
+
+        const alreadyDelivered = { content: expect.stringContaining('already been delivered'), embeds: [], components: [] };
+        expect(again.target.send).not.toHaveBeenCalled();
+        expect(again.editReply).toHaveBeenCalledWith(alreadyDelivered);
+        expect(paging.update).toHaveBeenCalledWith(alreadyDelivered);
+        expect(otherPost.target.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends once when Send is pressed twice at the same moment', async () => {
+        const a = interact(pickerId('send', livePicker, 0), grimsInDm);
+        const b = interact(pickerId('send', livePicker, 0), grimsInDm);
+
+        await Promise.all([handleWhereBetaInteraction(a), handleWhereBetaInteraction(b)]);
+
+        expect(a.target.send.mock.calls.length + b.target.send.mock.calls.length).toBe(1);
+    });
+
+    it.each([
+        ['the gif fails to send', (press: any) => press.target.send.mockRejectedValue(new Error('Missing Permissions'))],
+        ['the channel cannot be fetched', (press: any) => press.client.channels.fetch.mockRejectedValue(new Error('Unknown Channel'))],
+        ['the channel is gone', (press: any) => press.client.channels.fetch.mockResolvedValue(null)],
+    ])('gives the pick back when %s, and keeps the picker so he can retry', async (_, breakSend) => {
+        const failing = interact(pickerId('send', livePicker, 0), grimsInDm);
+        breakSend(failing);
 
         await handleWhereBetaInteraction(failing);
 
         expect(failing.editReply).toHaveBeenCalledWith({ content: expect.stringContaining("didn't go out") });
         expect(storedVotes(s3).posts[POST_ID].pickSent).toBeUndefined();
 
-        const retry = interact(`wb:send:live:${POST_ID}:maid`, grims);
+        const retry = interact(pickerId('send', livePicker, 0), grimsInDm);
         await handleWhereBetaInteraction(retry);
-        expect(retry.channel.send).toHaveBeenCalledTimes(1);
+        expect(retry.target.send).toHaveBeenCalledTimes(1);
+        expect(storedVotes(s3).posts[POST_ID].pickSent).toBe(true);
     });
 
-    it('rejects a gif key that is not in the config without sending', async () => {
-        const sendIt = interact(`wb:send:live:${POST_ID}:nope`, grims);
-        await handleWhereBetaInteraction(sendIt);
-        expect(sendIt.channel.send).not.toHaveBeenCalled();
-        expect(sendIt.reply).toHaveBeenCalledWith({ content: expect.any(String), ...ephemeral });
+    it('releases a preview claim in memory too', async () => {
+        const failing = interact(pickerId('send', previewPicker, 0), modInDm);
+        failing.target.send.mockRejectedValue(new Error('Missing Permissions'));
+        await handleWhereBetaInteraction(failing);
+
+        const retry = interact(pickerId('send', previewPicker, 0), modInDm);
+        await handleWhereBetaInteraction(retry);
+        const third = interact(pickerId('send', previewPicker, 0), modInDm);
+        await handleWhereBetaInteraction(third);
+
+        expect(retry.target.send).toHaveBeenCalledTimes(1);
+        expect(third.target.send).not.toHaveBeenCalled();
+        expect(s3.puts).toHaveLength(0);
     });
 
-    it('refuses a live Send it pressed in the preview channel', async () => {
-        const sendIt = interact(`wb:send:live:${POST_ID}:maid`, { ...grims, ...inPreview });
-        await handleWhereBetaInteraction(sendIt);
-        expect(sendIt.channel.send).not.toHaveBeenCalled();
-        expect(sendIt.reply).toHaveBeenCalledWith({ content: expect.any(String), ...ephemeral });
+    it('apologises without posting when the claim cannot be saved', async () => {
+        send.mockRejectedValue(new Error('S3 is down'));
+        const press = interact(pickerId('send', livePicker, 0), grimsInDm);
+
+        await handleWhereBetaInteraction(press);
+
+        expect(press.target.send).not.toHaveBeenCalled();
+        expect(press.followUp).toHaveBeenCalledWith({ content: expect.stringContaining('something went wrong'), ...ephemeral });
+    });
+});
+
+describe('Skip', () => {
+    it('closes the DM, posts nothing and leaves the post open to nobody else', async () => {
+        const press = interact(pickerId('skip', livePicker, 1), grimsInDm);
+
+        await handleWhereBetaInteraction(press);
+
+        expect(press.update).toHaveBeenCalledWith({
+            content: expect.stringContaining('Nothing was sent'),
+            embeds: [],
+            components: [],
+        });
+        expect(press.client.channels.fetch).not.toHaveBeenCalled();
+        expect(press.target.send).not.toHaveBeenCalled();
+        expect(s3.puts).toHaveLength(0);
     });
 });
