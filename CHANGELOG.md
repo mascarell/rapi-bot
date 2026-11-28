@@ -1,3 +1,10 @@
+# [2.28.0](https://github.com/mascarell/rapi-bot/compare/v2.27.0...v2.28.0) (2026-11-28)
+
+
+### Features
+
+* **chat:** add "where beta" command with agree counter and grims' pick ([#280](https://github.com/mascarell/rapi-bot/issues/280)) ([d42bce0](https://github.com/mascarell/rapi-bot/commit/d42bce069ae2a028392805a1adce11915793e9a9))
+
 # [2.27.0](https://github.com/mascarell/rapi-bot/compare/v2.26.3...v2.27.0) (2026-11-23)
 
 
