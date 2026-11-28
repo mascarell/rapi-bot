@@ -9,6 +9,10 @@ describe('/help embed', () => {
         expect(names.some(n => n.includes('…'))).toBe(false);
     });
 
+    it('leaves out commands that only work in one server', () => {
+        expect(chatCommandNames()).not.toContain('where beta');
+    });
+
     it('keeps every field within Discord limits', () => {
         const json = buildHelpEmbed(true).toJSON();
         for (const field of json.fields ?? []) {
