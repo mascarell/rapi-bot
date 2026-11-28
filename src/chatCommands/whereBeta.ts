@@ -1,17 +1,21 @@
 /**
  * `where beta`: a member asks where the beta is, and Rapi pings the developer
- * with a dry remark, a gif, an "Agree with Rapi" counter and a button only
- * Grims can use to send a follow-up gif.
+ * with a dry remark, a gif and an "Agree with Rapi" counter. After a live post
+ * Rapi DMs Grims a private picker, from which he can send one follow-up gif
+ * to the channel.
  *
  * Home server only: one live channel, plus a moderators' preview channel where
- * nobody is pinged and votes aren't saved. Every button and menu is routed by
- * custom id from `discord.ts`, so they keep working after a restart:
+ * nobody is pinged, votes aren't saved, and the picker goes to the moderator
+ * who asked. Every button is routed by custom id from `discord.ts`, so they
+ * keep working after a restart:
  *
- *   wb:agree:<mode>                    Agree with Rapi (on the post)
- *   wb:pick:<mode>                     Grims' pick (on the post)
- *   wb:select:<mode>:<postId>          gif menu (Grims' private picker)
- *   wb:send:<mode>:<postId>:<gifKey>   Send it
- *   wb:cancel:<mode>                   Cancel
+ *   wb:agree:<mode>                                          on the post
+ *   wb:<prev|next|send|skip>:<mode>:<channelId>:<postId>:<userId>:<page>
+ *                                                            on the DM picker
+ *
+ * A DM has no server or channel to check, so the picker's ids carry where the
+ * gif goes and who may press, and `validatePicker` checks all of it against
+ * the config on every press.
  */
 
 import {
@@ -23,52 +27,52 @@ import {
     Message,
     MessageFlags,
     MessageMentionOptions,
-    StringSelectMenuBuilder,
-    StringSelectMenuInteraction,
 } from 'discord.js';
 import { CommandRegistry } from './types.js';
 import { getWhereBetaVotesService, WhereBetaCounts, WhereBetaPostRef } from '../services/whereBetaVotesService.js';
 import {
-    findWhereBetaGif,
     formatWhereBetaLine,
     WHERE_BETA_CONFIG,
     WHERE_BETA_LINES,
-    WhereBetaGif,
     whereBetaGifUrl,
     whereBetaMainGifUrl,
     WhereBetaMode,
     whereBetaModeFor,
 } from '../utils/data/whereBetaConfig.js';
+import { EmbedTemplates } from '../utils/embedTemplates.js';
 import { isModeratorMember } from '../utils/permissionHelpers.js';
 import { logger } from '../utils/logger.js';
 
 /** First segment of every custom id this command owns. */
 export const WHERE_BETA_ID_PREFIX = 'wb';
 
-type WhereBetaAction = 'agree' | 'pick' | 'select' | 'send' | 'cancel';
-const ACTIONS: readonly WhereBetaAction[] = ['agree', 'pick', 'select', 'send', 'cancel'];
-
-export type WhereBetaInteraction = ButtonInteraction | StringSelectMenuInteraction;
+type PickerAction = 'prev' | 'next' | 'send' | 'skip';
+const PICKER_ACTIONS: readonly PickerAction[] = ['prev', 'next', 'send', 'skip'];
+/** Discord ids: digits only, so nothing else can ride along in a custom id. */
+const SNOWFLAKE = /^\d{17,20}$/;
 
 const TARGET_MENTION = `<@${WHERE_BETA_CONFIG.TARGET_USER_ID}>`;
 
 const TEXT = {
     alreadyCounted: 'Already counted, Commander. One agreement per report.',
-    grimsOnly: 'Only Grims gets to choose the punishment, Commander.',
+    notYours: 'Only Grims gets to choose the punishment, Commander.',
+    retired: "Grims' pick has moved to a private channel, Commander. This button is retired.",
     pickUsed: 'The punishment for this report has already been delivered, Commander.',
     wrongPlace: "This report isn't active here, Commander.",
-    unknownGif: "That gif isn't in the armory any more, Commander.",
     sendFailed: "Commander, the gif didn't go out. Nothing was used up; try again.",
-    cancelled: 'Standing down. Nothing was sent.',
+    skipped: 'Standing down. Nothing was sent.',
     failed: 'Commander, something went wrong on my end. Try again in a moment.',
 } as const;
 
 // channelId -> when Rapi last posted there
 const lastPost = new Map<string, number>();
+// When Rapi last sent Grims a picker (live posts only).
+let lastGrimsDm = 0;
 
-/** Forget every channel's cooldown (tests). */
+/** Forget every cooldown (tests). */
 export function resetWhereBetaCooldowns(): void {
     lastPost.clear();
+    lastGrimsDm = 0;
 }
 
 function onCooldown(channelId: string): boolean {
@@ -122,7 +126,7 @@ function footerText(mode: WhereBetaMode, totalAgrees: number | null): string {
     return [preview, total].filter(Boolean).join(' · ');
 }
 
-/** The two buttons under the post, with the post's current agree count. */
+/** The button under the post, with the post's current agree count. */
 export function buildPostRow(mode: WhereBetaMode, agreeCount: number): ActionRowBuilder<ButtonBuilder> {
     return new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
@@ -130,17 +134,12 @@ export function buildPostRow(mode: WhereBetaMode, agreeCount: number): ActionRow
             .setEmoji(WHERE_BETA_CONFIG.AGREE_EMOJI)
             .setLabel(`${WHERE_BETA_CONFIG.AGREE_LABEL} · ${agreeCount}`)
             .setStyle(ButtonStyle.Primary),
-        new ButtonBuilder()
-            .setCustomId(`${WHERE_BETA_ID_PREFIX}:pick:${mode}`)
-            .setEmoji(WHERE_BETA_CONFIG.PICK_EMOJI)
-            .setLabel(WHERE_BETA_CONFIG.PICK_LABEL)
-            .setStyle(ButtonStyle.Secondary),
     );
 }
 
 /**
  * Rapi's post: the mention, the remark, how many times it's been asked, the
- * gif and the buttons. `counts` is null when S3 couldn't be reached.
+ * gif and the Agree button. `counts` is null when S3 couldn't be reached.
  */
 export function buildWhereBetaPost(
     mode: WhereBetaMode,
@@ -166,42 +165,87 @@ export function buildWhereBetaPost(
     };
 }
 
-/** Grims' private picker: the menu, a preview of the selected gif, Send it and Cancel. */
-export function buildPicker(mode: WhereBetaMode, postId: string, selected: WhereBetaGif) {
-    const embed = new EmbedBuilder()
-        .setColor(WHERE_BETA_CONFIG.EMBED_COLOR)
-        .setTitle(`${WHERE_BETA_CONFIG.PICK_EMOJI} ${WHERE_BETA_CONFIG.PICK_LABEL}`)
-        .setDescription(`Selected: **${selected.label}**. Only you can see this until you send it.`)
-        .setImage(whereBetaGifUrl(selected));
+/** Everything a picker's buttons carry: where the gif goes and who may send it. */
+export interface PickerTarget {
+    mode: WhereBetaMode;
+    /** The channel the gif is posted to. */
+    channelId: string;
+    /** Rapi's post the picker belongs to. */
+    postId: string;
+    /** The only member who may press. */
+    userId: string;
+}
 
-    const menu = new StringSelectMenuBuilder()
-        .setCustomId(`${WHERE_BETA_ID_PREFIX}:select:${mode}:${postId}`)
-        .setPlaceholder('Choose the punishment')
-        .addOptions(WHERE_BETA_CONFIG.GRIMS_GIFS.map(gif => ({
-            label: gif.label,
-            value: gif.key,
-            default: gif.key === selected.key,
-        })));
+const pageCount = (): number => WHERE_BETA_CONFIG.GRIMS_GIFS.length;
+/** Bring any page number into range, wrapping at both ends. */
+const wrapPage = (page: number): number => ((page % pageCount()) + pageCount()) % pageCount();
 
-    const buttons = new ActionRowBuilder<ButtonBuilder>().addComponents(
+function pickerId(action: PickerAction, target: PickerTarget, page: number): string {
+    return [WHERE_BETA_ID_PREFIX, action, target.mode, target.channelId, target.postId, target.userId, page].join(':');
+}
+
+/**
+ * One page of the picker, in the style of `/mod media list`: the gif as the
+ * embed image, ◀ / page / ▶, then Send this one and Skip.
+ */
+export function buildPickerPage(target: PickerTarget, page: number) {
+    const index = wrapPage(page);
+    const gif = WHERE_BETA_CONFIG.GRIMS_GIFS[index];
+    const total = pageCount();
+    const url = whereBetaGifUrl(gif);
+
+    const embed = EmbedTemplates.info(`${WHERE_BETA_CONFIG.PICK_EMOJI} ${WHERE_BETA_CONFIG.PICK_LABEL}: ${gif.label} (${index + 1}/${total})`)
+        .setThumbnail(null)
+        .setURL(url)
+        .setDescription(`Choose the punishment.\n[Open / download](${url})`)
+        .setImage(url)
+        .setFooter({
+            text: [target.mode === 'preview' ? 'Preview' : '', `${total} gif${total === 1 ? '' : 's'} in total`]
+                .filter(Boolean).join(' · '),
+        });
+
+    const navigation = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
-            .setCustomId(`${WHERE_BETA_ID_PREFIX}:send:${mode}:${postId}:${selected.key}`)
-            .setLabel('Send it')
-            .setStyle(ButtonStyle.Danger),
+            .setCustomId(pickerId('prev', target, index))
+            .setLabel('◀')
+            .setStyle(ButtonStyle.Primary),
         new ButtonBuilder()
-            .setCustomId(`${WHERE_BETA_ID_PREFIX}:cancel:${mode}`)
-            .setLabel('Cancel')
+            .setCustomId(`${WHERE_BETA_ID_PREFIX}:page`)
+            .setLabel(`Page ${index + 1} of ${total}`)
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(true),
+        new ButtonBuilder()
+            .setCustomId(pickerId('next', target, index))
+            .setLabel('▶')
+            .setStyle(ButtonStyle.Primary),
+    );
+    const decision = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+            .setCustomId(pickerId('send', target, index))
+            .setLabel('Send this one')
+            .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+            .setCustomId(pickerId('skip', target, index))
+            .setLabel('Skip')
             .setStyle(ButtonStyle.Secondary),
     );
 
+    return { embeds: [embed], components: [navigation, decision] };
+}
+
+/** The DM that carries the picker: what happened, a link to the post, and page 1. */
+export function buildPickerDm(target: PickerTarget, postUrl: string, timesAsked: number | null) {
+    const request = timesAsked === null ? '' : ` Request #${timesAsked}.`;
+    const preview = target.mode === 'preview' ? ' (Preview: nobody is pinged.)' : '';
     return {
-        embeds: [embed],
-        components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu), buttons],
+        content: `Commander, the beta has been asked about again.${request}${preview}\n${postUrl}`,
+        ...buildPickerPage(target, 0),
     };
 }
 
-/** The message Grims' choice becomes: just the mention and the gif. */
-export function buildPickPost(mode: WhereBetaMode, gif: WhereBetaGif) {
+/** The message a pick becomes: just the mention and the gif. */
+export function buildPickPost(mode: WhereBetaMode, page: number) {
+    const gif = WHERE_BETA_CONFIG.GRIMS_GIFS[wrapPage(page)];
     return {
         content: TARGET_MENTION,
         embeds: [new EmbedBuilder().setColor(WHERE_BETA_CONFIG.EMBED_COLOR).setImage(whereBetaGifUrl(gif))],
@@ -209,11 +253,46 @@ export function buildPickPost(mode: WhereBetaMode, gif: WhereBetaGif) {
     };
 }
 
+/**
+ * DM the picker for a post that just went out: to Grims for a live post (at
+ * most one per `GRIMS_DM_COOLDOWN_MS`), to the moderator who asked for a
+ * preview. Never throws: the post is already out and must not be affected.
+ */
+async function sendPickerDm(
+    trigger: Message,
+    post: Message,
+    mode: WhereBetaMode,
+    timesAsked: number | null,
+): Promise<void> {
+    const throttled = mode === 'live';
+    const previousDm = lastGrimsDm;
+    try {
+        if (throttled) {
+            if (Date.now() - lastGrimsDm < WHERE_BETA_CONFIG.GRIMS_DM_COOLDOWN_MS) return;
+            lastGrimsDm = Date.now();
+        }
+
+        const userId = mode === 'live' ? WHERE_BETA_CONFIG.GRIMS_USER_ID : trigger.author.id;
+        const target: PickerTarget = { mode, channelId: trigger.channel.id, postId: post.id, userId };
+        const postUrl = post.url
+            ?? `https://discord.com/channels/${WHERE_BETA_CONFIG.GUILD_ID}/${target.channelId}/${target.postId}`;
+
+        const user = mode === 'live' ? await trigger.client.users.fetch(userId) : trigger.author;
+        await user.send(buildPickerDm(target, postUrl, timesAsked));
+    } catch (error) {
+        // DMs closed, user gone, Discord down: the next post may try again.
+        if (throttled) lastGrimsDm = previousDm;
+        logger.warning`[whereBeta] Couldn't DM the picker for a ${mode} post: ${error}`;
+    }
+}
+
 export const whereBetaCommands: CommandRegistry = {
     whereBeta: {
         name: WHERE_BETA_CONFIG.COMMAND_NAME,
         description: 'Ask Rapi where the beta is (home server only)',
         unlisted: true,
+        // Its own per-channel cooldown is the spam control.
+        exemptFromRateLimit: true,
         canRun: canRunWhereBeta,
         async execute(msg: Message) {
             const mode = whereBetaModeForMessage(msg);
@@ -231,37 +310,71 @@ export const whereBetaCommands: CommandRegistry = {
                 logger.warning`[whereBeta] Couldn't ${mode === 'live' ? 'count this ask' : 'read the counts'}: ${error}`;
             }
 
-            await msg.reply(buildWhereBetaPost(mode, counts));
+            const post = await msg.reply(buildWhereBetaPost(mode, counts));
+            // Only once the post is out, and never able to fail it.
+            await sendPickerDm(msg, post, mode, counts?.timesAsked ?? null);
         },
     },
 };
 
-export interface ParsedWhereBetaId {
-    action: WhereBetaAction;
-    mode: WhereBetaMode;
-    /** `select` and `send`: the post the picker was opened from. */
-    postId?: string;
-    /** `send`: the chosen gif. */
-    gifKey?: string;
-}
+export type ParsedWhereBetaId =
+    | { action: 'agree'; mode: WhereBetaMode }
+    /** The 🎯 button older posts still carry. */
+    | { action: 'pick'; mode: WhereBetaMode }
+    | { action: PickerAction; target: PickerTarget; page: number };
 
-/** Read one of this command's custom ids; null for anything else. */
+const asMode = (value: string | undefined): WhereBetaMode | null =>
+    value === 'live' || value === 'preview' ? value : null;
+
+/** Read one of this command's custom ids; null for anything else or anything malformed. */
 export function parseWhereBetaId(customId: string): ParsedWhereBetaId | null {
-    const [prefix, action, mode, postId, gifKey] = customId.split(':');
-    if (prefix !== WHERE_BETA_ID_PREFIX) return null;
-    const known = ACTIONS.find(a => a === action);
-    if (!known || (mode !== 'live' && mode !== 'preview')) return null;
-    return { action: known, mode, postId, gifKey };
+    const parts = customId.split(':');
+    const [prefix, action] = parts;
+    const mode = asMode(parts[2]);
+    if (prefix !== WHERE_BETA_ID_PREFIX || !mode) return null;
+
+    if (action === 'agree' || action === 'pick') {
+        return parts.length === 3 ? { action, mode } : null;
+    }
+
+    const pickerAction = PICKER_ACTIONS.find(a => a === action);
+    const [channelId, postId, userId, page] = parts.slice(3);
+    if (!pickerAction || parts.length !== 7) return null;
+    if (![channelId, postId, userId].every(id => SNOWFLAKE.test(id))) return null;
+    if (!/^\d{1,3}$/.test(page)) return null;
+    return { action: pickerAction, target: { mode, channelId, postId, userId }, page: Number(page) };
 }
 
-async function replyPrivately(interaction: WhereBetaInteraction, content: string): Promise<void> {
+/**
+ * Whether this press on a picker is allowed. The ids come from a custom id,
+ * so nothing in them is trusted until it matches the config: the presser must
+ * be the member the picker was sent to, a live picker belongs to Grims alone,
+ * and the gif can only go to that mode's configured channel.
+ */
+export function validatePicker(target: PickerTarget, presserId: string): boolean {
+    if (presserId !== target.userId) return false;
+    if (target.mode === 'live' && target.userId !== WHERE_BETA_CONFIG.GRIMS_USER_ID) return false;
+    const allowedChannel = target.mode === 'live'
+        ? WHERE_BETA_CONFIG.LIVE_CHANNEL_ID
+        : WHERE_BETA_CONFIG.PREVIEW_CHANNEL_ID;
+    return target.channelId === allowedChannel;
+}
+
+async function replyPrivately(interaction: ButtonInteraction, content: string): Promise<void> {
     await interaction.reply({ content, flags: MessageFlags.Ephemeral });
 }
 
-/** Replace Grims' picker with a closing line. */
+/** Replace the picker with a closing line. */
 const closed = (content: string) => ({ content, embeds: [], components: [] });
 
-async function handleAgree(interaction: WhereBetaInteraction, mode: WhereBetaMode): Promise<void> {
+async function handleAgree(interaction: ButtonInteraction, mode: WhereBetaMode): Promise<void> {
+    // The id says which mode the post was made in; the channel has to agree,
+    // so a preview vote is never saved and a live one always is.
+    if (whereBetaModeFor(interaction.guildId, interaction.channelId) !== mode) {
+        await replyPrivately(interaction, TEXT.wrongPlace);
+        return;
+    }
+
     const result = await getWhereBetaVotesService().agree(
         { messageId: interaction.message.id, channelId: interaction.channelId, mode },
         interaction.user.id,
@@ -279,92 +392,75 @@ async function handleAgree(interaction: WhereBetaInteraction, mode: WhereBetaMod
     });
 }
 
-async function handlePick(interaction: WhereBetaInteraction, mode: WhereBetaMode): Promise<void> {
-    const post: WhereBetaPostRef = { messageId: interaction.message.id, channelId: interaction.channelId, mode };
-    if (await getWhereBetaVotesService().isPickSent(post)) {
-        await replyPrivately(interaction, TEXT.pickUsed);
-        return;
-    }
-    await interaction.reply({
-        ...buildPicker(mode, post.messageId, WHERE_BETA_CONFIG.GRIMS_GIFS[0]),
-        flags: MessageFlags.Ephemeral,
-    });
-}
-
-async function handleSelect(interaction: WhereBetaInteraction, parsed: ParsedWhereBetaId): Promise<void> {
-    const gif = interaction.isStringSelectMenu() ? findWhereBetaGif(interaction.values[0] ?? '') : undefined;
-    if (!gif || !parsed.postId) {
-        await replyPrivately(interaction, TEXT.unknownGif);
-        return;
-    }
-    await interaction.update(buildPicker(parsed.mode, parsed.postId, gif));
-}
-
-async function handleSend(interaction: WhereBetaInteraction, parsed: ParsedWhereBetaId): Promise<void> {
-    const gif = findWhereBetaGif(parsed.gifKey ?? '');
-    if (!gif || !parsed.postId) {
-        await replyPrivately(interaction, TEXT.unknownGif);
-        return;
-    }
-    const channel = interaction.channel;
-    if (!channel?.isSendable()) {
-        await replyPrivately(interaction, TEXT.failed);
-        return;
-    }
-
+async function handleSend(interaction: ButtonInteraction, target: PickerTarget, page: number): Promise<void> {
     // Saving the claim and posting can take a moment; hold the picker open.
     await interaction.deferUpdate();
 
     const votes = getWhereBetaVotesService();
-    const post: WhereBetaPostRef = { messageId: parsed.postId, channelId: interaction.channelId, mode: parsed.mode };
+    const post: WhereBetaPostRef = { messageId: target.postId, channelId: target.channelId, mode: target.mode };
     if (!(await votes.claimPick(post))) {
         await interaction.editReply(closed(TEXT.pickUsed));
         return;
     }
 
     try {
-        await channel.send(buildPickPost(parsed.mode, gif));
+        // The press came from a DM, so the channel is looked up by id.
+        // `validatePicker` has already pinned that id to the config.
+        const channel = await interaction.client.channels.fetch(target.channelId);
+        if (!channel?.isSendable()) throw new Error(`Channel ${target.channelId} can't be posted to`);
+        await channel.send(buildPickPost(target.mode, page));
     } catch (error) {
-        logger.error`[whereBeta] Failed to send Grims' pick: ${error}`;
+        logger.error`[whereBeta] Failed to send the pick: ${error}`;
         await votes.releasePick(post).catch(() => {});
         await interaction.editReply({ content: TEXT.sendFailed });
         return;
     }
 
+    const gif = WHERE_BETA_CONFIG.GRIMS_GIFS[wrapPage(page)];
     await interaction.editReply(closed(`Sent: **${gif.label}**. Punishment delivered.`));
 }
 
+async function handlePicker(
+    interaction: ButtonInteraction,
+    action: PickerAction,
+    target: PickerTarget,
+    page: number,
+): Promise<void> {
+    if (!validatePicker(target, interaction.user.id)) {
+        await replyPrivately(interaction, TEXT.notYours);
+        return;
+    }
+
+    if (action === 'skip') {
+        await interaction.update(closed(TEXT.skipped));
+        return;
+    }
+    if (action === 'send') {
+        await handleSend(interaction, target, page);
+        return;
+    }
+
+    // A picker left open after its post was dealt with closes itself.
+    const post: WhereBetaPostRef = { messageId: target.postId, channelId: target.channelId, mode: target.mode };
+    if (await getWhereBetaVotesService().isPickSent(post)) {
+        await interaction.update(closed(TEXT.pickUsed));
+        return;
+    }
+    await interaction.update(buildPickerPage(target, action === 'next' ? page + 1 : page - 1));
+}
+
 /**
- * Every button and menu of the command. Called from the global interaction
- * handler for custom ids starting `wb:`.
+ * Every button of the command. Called from the global interaction handler
+ * for custom ids starting `wb:`.
  */
-export async function handleWhereBetaInteraction(interaction: WhereBetaInteraction): Promise<void> {
+export async function handleWhereBetaInteraction(interaction: ButtonInteraction): Promise<void> {
     const parsed = parseWhereBetaId(interaction.customId);
     if (!parsed) return;
 
     try {
-        // The id says which mode the post was made in; the channel has to agree,
-        // so a preview button can never ping and a live one is never free.
-        if (whereBetaModeFor(interaction.guildId, interaction.channelId) !== parsed.mode) {
-            await replyPrivately(interaction, TEXT.wrongPlace);
-            return;
-        }
-
-        if (parsed.action === 'agree') {
-            await handleAgree(interaction, parsed.mode);
-            return;
-        }
-
-        // Everything else is Grims', checked again on every step.
-        if (interaction.user.id !== WHERE_BETA_CONFIG.GRIMS_USER_ID) {
-            await replyPrivately(interaction, TEXT.grimsOnly);
-            return;
-        }
-
-        if (parsed.action === 'pick') await handlePick(interaction, parsed.mode);
-        else if (parsed.action === 'select') await handleSelect(interaction, parsed);
-        else if (parsed.action === 'send') await handleSend(interaction, parsed);
-        else await interaction.update(closed(TEXT.cancelled));
+        if (parsed.action === 'agree') await handleAgree(interaction, parsed.mode);
+        else if (parsed.action === 'pick') await replyPrivately(interaction, TEXT.retired);
+        else await handlePicker(interaction, parsed.action, parsed.target, parsed.page);
     } catch (error) {
         logger.error`[whereBeta] ${parsed.action} failed for ${interaction.user.id}: ${error}`;
         const respond = interaction.replied || interaction.deferred

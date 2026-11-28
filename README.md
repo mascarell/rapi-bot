@@ -60,7 +60,7 @@ bun run start
 - 35+ fun response commands (media and text), listed by `/help`
 - Work in any channel; unlimited in `#rapi-bot`, 3 per hour elsewhere (servers without a `#rapi-bot` channel have no limit)
 - Moderators in the home server add gifs to the `booba?` / `booty?` pools with `/mod media add`
-- `where beta` (home server only, one channel): Rapi pings the developer with a dry remark, a gif and a running "Beta requests filed" count. **Agree with Rapi** counts one vote per member per post and keeps an all-time total in S3; **Grims' pick** lets one named member privately choose a follow-up gif and send it, once per post. One post per minute per channel. Moderators can dry-run it in the preview channel, where nobody is pinged and votes aren't saved. Ids, cooldown, gifs and lines are in `src/utils/data/whereBetaConfig.ts`
+- `where beta` (home server only, one channel): Rapi pings the developer with a dry remark, a gif and a running "Beta requests filed" count. **Agree with Rapi** counts one vote per member per post and keeps an all-time total in S3. After a live post Rapi DMs one named member (Grims) a gif picker (◀ / ▶, **Send this one**, **Skip**) for one follow-up gif per post; he gets at most one such DM every 5 minutes. One post per minute per channel, which is its only limit: it doesn't count against the 3-per-hour chat command limit. Moderators can dry-run it in the preview channel, where nobody is pinged, votes aren't saved and the picker is DMed to the moderator who asked. Ids, cooldown, gifs and lines are in `src/utils/data/whereBetaConfig.ts`
 
 ### 6. **Server Rules**
 - `/rules` shows the home server's rules there; other servers get a pointer to their own `#rules` channel
@@ -75,7 +75,7 @@ src/
 │   └── tests/         # Command tests
 ├── chatCommands/      # Message-based chat commands
 │   ├── mediaCommands.ts
-│   ├── whereBeta.ts   # `where beta` and its buttons
+│   ├── whereBeta.ts   # `where beta`, its Agree button and the DM gif picker
 │   ├── types.ts
 │   └── utils/
 ├── handlers/          # Event handlers (messages, interactions)
