@@ -65,7 +65,6 @@ const DAILY_GAMES: Array<[string, string, string]> = [
     ['Blue Archive', '0 18 * * *', '0 19 * * *'],
     ['Trickcal: Chibi Go', '0 18 * * *', '0 19 * * *'],
     ['Chaos Zero Nightmare', '0 17 * * *', '0 18 * * *'],
-    ['Lost Sword: Tales of Britannia', '0 14 * * *', '0 15 * * *'],
     ['Brown Dust 2', '0 23 * * *', '0 0 * * *'],
 ];
 
@@ -226,8 +225,8 @@ describe('schedule inventory', () => {
         await buildRegistry('production');
         const calls = (scheduleJob.mock.calls as unknown as Array<[unknown]>).map(([spec]) =>
             typeof spec === 'string' ? spec : `${(spec as any).rule} @${(spec as any).tz}`);
-        // 12 daily + 6 gacha + youtube + asset sync + 9 pvp + 2 discord.ts
-        expect(calls).toHaveLength(12 + 6 + 1 + 1 + 9 + 2);
+        // 10 daily + 6 gacha + youtube + asset sync + 9 pvp + 2 discord.ts
+        expect(calls).toHaveLength(10 + 6 + 1 + 1 + 9 + 2);
         expect(calls).toContain('15 */6 * * * @Etc/UTC');
         expect(calls).toContain('0 20 * * * @Etc/UTC');
         expect(calls).toContain('59 14 * * 6 @Etc/UTC');

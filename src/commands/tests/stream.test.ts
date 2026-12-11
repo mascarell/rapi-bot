@@ -60,7 +60,11 @@ describe('/stream', () => {
         vi.mocked(checkStreamStatus).mockResolvedValue(true);
         const { interaction, send } = fakeInteraction(STREAMER, 'https://example.com/live');
         await stream.execute(interaction);
-        expect(send).toHaveBeenCalledWith(expect.stringContaining('<https://example.com/live>'));
+        expect(send).toHaveBeenCalledWith(
+            '@here Commander Sefhi is now streaming!\n' +
+            '- YouTube: <https://example.com/live>\n' +
+            '- Twitch: <https://www.twitch.tv/sefhi_922>'
+        );
         expect(replyText(interaction)).toBe('Stream announcement sent!');
         expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
         expect(interaction.reply).not.toHaveBeenCalled();

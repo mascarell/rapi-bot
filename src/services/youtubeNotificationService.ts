@@ -384,7 +384,11 @@ class YouTubeNotificationService {
                         }
 
                         const phrase = this.getRandomAnnouncementPhrase(channelConfig.discordUserId);
-                        await channel.send({ content: `${phrase}\n${video.videoUrl}` });
+                        await channel.send({
+                            content: `@everyone ${phrase}\n${video.videoUrl}`,
+                            // Only @everyone and the uploader: nothing in a video URL can ping
+                            allowedMentions: { parse: ['everyone'], users: [channelConfig.discordUserId] },
+                        });
                         notified++;
                     } catch (error: any) {
                         logger.error`[YouTube] Failed to post in ${guild.name}#${channel.name}: ${error.message}`;

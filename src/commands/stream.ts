@@ -52,7 +52,11 @@ export default {
         try {
             // fetch throws (never returns null) when the channel is gone or hidden
             const channel = await interaction.client.channels.fetch(ANNOUNCE_CHANNEL_ID) as TextChannel;
-            await channel.send(`@here Commander Sefhi is now streaming! You can watch on Youtube or Twitch here: <${url}> <${TWITCH_LINK}>`);
+            await channel.send([
+                '@here Commander Sefhi is now streaming!',
+                `- YouTube: <${url}>`,
+                `- Twitch: <${TWITCH_LINK}>`,
+            ].join('\n'));
         } catch (error) {
             logger.warning`Stream announcement to ${ANNOUNCE_CHANNEL_ID} failed: ${error}`;
             await interaction.editReply('Could not post the announcement: the announcement channel is missing or the bot cannot post there.');
