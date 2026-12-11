@@ -1,3 +1,12 @@
+# [2.30.0](https://github.com/mascarell/rapi-bot/compare/v2.29.0...v2.30.0) (2026-12-11)
+
+
+### Features
+
+* **reset:** stop the lost sword daily reset messages ([9310370](https://github.com/mascarell/rapi-bot/commit/9310370cb5cb4efef01cb841861586e2e738b1b5))
+* **stream:** list the youtube and twitch links in the announcement ([4d2d1bf](https://github.com/mascarell/rapi-bot/commit/4d2d1bf81d10d5fb0188f867611e6a9095cad659))
+* **youtube:** ping everyone on new video posts ([0a32476](https://github.com/mascarell/rapi-bot/commit/0a3247698cd861b7ed4444e563a7c56e83b93973))
+
 # [2.29.0](https://github.com/mascarell/rapi-bot/compare/v2.28.0...v2.29.0) (2026-11-28)
 
 
