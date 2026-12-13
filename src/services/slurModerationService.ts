@@ -134,6 +134,9 @@ function canonicalTerm(raw: string): string {
  * moderator typing `wh?t` would get a wildcard, and a stray `\` or an
  * all-optional `[x]` makes the matcher throw.
  */
+/** For the DM and the mod-log, so they never drift from the configured duration. */
+const TIMEOUT_MINUTES = Math.round(SLUR_MOD_CONFIG.TIMEOUT_DURATION_MS / 60_000);
+
 const PATTERN_SYNTAX = /[\\[\]?|]/;
 
 /**
@@ -933,7 +936,7 @@ export class SlurModerationService {
                 .setColor(EmbedColors.WARNING)
                 .setDescription(
                     `Your message in **${guildName}** has been removed for violating community rules ` +
-                        `and you have been timed out for **30 minutes**.`
+                        `and you have been timed out for **${TIMEOUT_MINUTES} minutes**.`
                 )
                 .addFields(
                     {
@@ -1287,7 +1290,7 @@ export class SlurModerationService {
                     value: capFieldValue(
                         [
                             timeoutResult.success
-                                ? '✅ Timed out for 30 min'
+                                ? `✅ Timed out for ${TIMEOUT_MINUTES} min`
                                 : `❌ Timeout failed: ${timeoutResult.reason}`,
                             deleteResult.success
                                 ? '✅ Message deleted'

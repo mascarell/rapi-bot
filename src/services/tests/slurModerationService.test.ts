@@ -254,7 +254,7 @@ describe('SlurModerationService', () => {
         const { message, timeoutFn } = makeMessage('hello fooslurbar world');
         await service.checkMessage(message);
         expect(timeoutFn).toHaveBeenCalledWith(
-            30 * 60 * 1000,
+            15 * 60 * 1000,
             expect.stringContaining('Auto-moderation')
         );
     });
@@ -352,7 +352,7 @@ describe('SlurModerationService', () => {
     });
 
     it('skips messages where the user is already in a longer timeout', async () => {
-        const farFuture = Date.now() + 60 * 60 * 1000; // 1h > 30 min threshold
+        const farFuture = Date.now() + 60 * 60 * 1000; // 1h > 15 min threshold
         const { message, timeoutFn } = makeMessage('qwertytest', { timeoutUntil: farFuture });
         await service.checkMessage(message);
         expect(timeoutFn).not.toHaveBeenCalled();
@@ -417,7 +417,7 @@ describe('SlurModerationService', () => {
 
         expect(data.title).toContain('Auto-Moderation');
         expect(data.description).toContain('Test Guild');
-        expect(data.description).toContain('30 minutes');
+        expect(data.description).toContain('15 minutes');
 
         const fieldNames = (data.fields ?? []).map((f: any) => f.name);
         expect(fieldNames).toEqual(

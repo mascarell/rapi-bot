@@ -50,7 +50,7 @@ export async function handleMessage(msg: Message, bot: CustomClient): Promise<vo
         return;
     }
 
-    // Slur auto-moderation runs first: 30-min timeout (Discord replaces existing
+    // Slur auto-moderation runs first: 15-min timeout (Discord replaces existing
     // timeouts with new duration, so the longer rule must win the race)
     await getSlurModerationService().checkMessage(msg);
 

@@ -11,8 +11,8 @@
 const isDevelopment = process.env.NODE_ENV === 'development';
 
 export const SLUR_MOD_CONFIG = {
-    /** Discord member.timeout duration applied on detection (30 minutes). */
-    TIMEOUT_DURATION_MS: 30 * 60 * 1000,
+    /** Discord member.timeout duration applied on detection (15 minutes). */
+    TIMEOUT_DURATION_MS: 15 * 60 * 1000,
 
     /** Discord audit-log reason text for the timeout. */
     TIMEOUT_REASON: 'Auto-moderation: severe language',
