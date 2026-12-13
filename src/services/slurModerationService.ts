@@ -57,6 +57,12 @@ export interface FilterOverview {
     server: { terms: string[]; lastUpdated?: string; updatedBy?: string };
 }
 
+export interface MemberFilterView {
+    serverTerms: string[];
+    /** Count only, 0 when the built-in list isn't loaded. */
+    builtInCount: number;
+}
+
 export interface FilterPreview {
     /** How many built-in terms matched (not which). */
     builtInMatches: number;
@@ -753,6 +759,20 @@ export class SlurModerationService {
     /** This server's terms from cache, for autocomplete (which must answer in 3 s). */
     public async getServerTerms(guildId: string): Promise<string[]> {
         return [...(await this.ensureGuildFilter(guildId)).terms];
+    }
+
+    /**
+     * What a member may see: this server's terms and a count of built-in ones.
+     * Served from the same caches the message check uses, so a member running
+     * the command over and over costs no S3 reads beyond the usual TTL refresh.
+     */
+    public async getMemberView(guild: Guild): Promise<MemberFilterView> {
+        await this.ensureMatcher(guild);
+        const serverTerms = await this.getServerTerms(guild.id);
+        return {
+            serverTerms: serverTerms.sort((a, b) => a.localeCompare(b)),
+            builtInCount: this.matcher ? this.currentTerms.length : 0,
+        };
     }
 
     public async addServerTerms(guild: Guild, rawTerms: string[], actor: string): Promise<FilterEditResult> {

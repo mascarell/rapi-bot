@@ -12,6 +12,7 @@ const SLASH_COMMANDS: ReadonlyArray<[string, string]> = [
     ['/relics', 'NIKKE lost relics guide'],
     ['/embed', 'Fix the embed for a social media link'],
     ['/rules', 'The server rules'],
+    ['/banned', 'The words banned in this server'],
     ['/stream', 'The stream link'],
     ['/spam check', 'Your chat command limit'],
     ['/age', 'How long Rapi has been running'],

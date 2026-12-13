@@ -466,3 +466,45 @@ describe('getFilterOverview', () => {
         expect(JSON.stringify(overview)).not.toContain(BUILT_IN);
     });
 });
+
+describe('getMemberView', () => {
+    it("returns this server's terms sorted, and only a count of built-in terms", async () => {
+        setBuiltIn([BUILT_IN, 'secondbuiltin']);
+        setServerList(GUILD_A, [SERVER_TERM, OTHER_TERM]);
+        const view = await service.getMemberView(makeGuild(GUILD_A));
+
+        expect(view.serverTerms).toEqual([OTHER_TERM, SERVER_TERM]);
+        expect(view.builtInCount).toBe(2);
+        expect(JSON.stringify(view)).not.toContain(BUILT_IN);
+    });
+
+    it("never returns another server's terms", async () => {
+        setServerList(GUILD_A, [SERVER_TERM]);
+        const view = await service.getMemberView(makeGuild(GUILD_B));
+        expect(view.serverTerms).toEqual([]);
+    });
+
+    it('answers repeat calls from cache instead of reading S3 again', async () => {
+        setServerList(GUILD_A, [SERVER_TERM]);
+        await service.getMemberView(makeGuild(GUILD_A));
+        const reads = vi.mocked(s3Client.send).mock.calls.length;
+        await service.getMemberView(makeGuild(GUILD_A));
+        await service.getMemberView(makeGuild(GUILD_A));
+        expect(vi.mocked(s3Client.send).mock.calls.length).toBe(reads);
+    });
+
+    it('shows a term as soon as a moderator adds it', async () => {
+        const guild = makeGuild(GUILD_A);
+        await service.getMemberView(guild);
+        await service.addServerTerms(guild, [SERVER_TERM], 'Mod');
+        expect((await service.getMemberView(guild)).serverTerms).toEqual([SERVER_TERM]);
+    });
+
+    it("still lists the server's terms when the built-in list can't be read", async () => {
+        failReadsFor.add(SLUR_MOD_CONFIG.SLUR_LIST_S3_KEY);
+        setServerList(GUILD_A, [SERVER_TERM]);
+        const view = await service.getMemberView(makeGuild(GUILD_A));
+        expect(view.serverTerms).toEqual([SERVER_TERM]);
+        expect(view.builtInCount).toBe(0);
+    });
+});
