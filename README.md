@@ -49,7 +49,7 @@ bun run start
 - Warning messages before resets
 
 ### 4. **Community Moderation**
-- Slur auto-moderation: delete, DM, 30-minute timeout, mod-log embed
+- Slur auto-moderation: delete, DM, 15-minute timeout, mod-log embed
 - `/mod slur` lets each server's moderators keep their own slur list alongside the built-in one
 - `/banned` shows any member the words their server's moderators have banned, in a reply only they can see (the built-in list is a count only)
 - Chat commands work in any channel; outside `#rapi-bot` they're limited to 3 per hour, and 8 blocked tries in an hour is a 5-minute timeout
