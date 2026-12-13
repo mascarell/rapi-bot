@@ -209,6 +209,11 @@ migrated here one command set at a time.
 - **The built-in list is never shown to servers.** Only a count appears in
   `list` and `test`, because anyone can create a server and moderate it.
 - Changes are noted in `#moderator-only` when the server has it.
+- **`/banned`** (`commands/banned.ts`, every member): this server's terms,
+  spoilered and paginated, in an ephemeral reply, plus the built-in *count*.
+  It defers ephemerally before reading anything and reads through
+  `getMemberView()`, which uses the message check's caches (no S3 read per
+  call; a moderator's edit shows at once).
 
 ## Testing
 ```bash
