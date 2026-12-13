@@ -1,3 +1,10 @@
+# [2.31.0](https://github.com/mascarell/rapi-bot/compare/v2.30.0...v2.31.0) (2026-12-13)
+
+
+### Features
+
+* **banned:** let members see their server's banned words ([a76b169](https://github.com/mascarell/rapi-bot/commit/a76b169fdf75ba6d3a8dae680a463207520f0c2a))
+
 # [2.30.0](https://github.com/mascarell/rapi-bot/compare/v2.29.0...v2.30.0) (2026-12-11)
 
 
