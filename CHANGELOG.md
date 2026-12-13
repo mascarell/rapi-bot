@@ -1,3 +1,10 @@
+# [2.32.0](https://github.com/mascarell/rapi-bot/compare/v2.31.0...v2.32.0) (2026-12-13)
+
+
+### Features
+
+* **moderation:** shorten the slur timeout to 15 minutes ([c24a91f](https://github.com/mascarell/rapi-bot/commit/c24a91f070db918a29a261991342b0c3bdaa6e38))
+
 # [2.31.0](https://github.com/mascarell/rapi-bot/compare/v2.30.0...v2.31.0) (2026-12-13)
 
 
