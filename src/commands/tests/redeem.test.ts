@@ -1151,25 +1151,39 @@ describe('Redeem Command', () => {
                 .flatMap(e => e.addFields.mock.calls.flatMap((c: any[]) => c.map((f: any) => f.value)))
                 .join('\n');
 
-        it('lists the moderator tools under /mod redeem for moderators', async () => {
+        it('never lists moderator tools, even for moderators', async () => {
             (mockMember.permissions as PermissionsBitField) = new PermissionsBitField(PermissionsBitField.Flags.Administrator);
             (mockInteraction.options!.getSubcommand as any).mockReturnValue('help');
 
             await redeemCommand.execute(mockInteraction as any);
 
-            const text = helpText();
-            for (const name of ['add', 'remove', 'list', 'trigger', 'scrape', 'stats', 'subscribers', 'lookup', 'unsub', 'update', 'reset']) {
-                expect(text).toContain(`/mod redeem ${name}`);
-                expect(text).not.toContain(`/redeem ${name}\``);
-            }
+            expect(helpText()).not.toContain('/mod');
         });
 
-        it('hides the moderator section from everyone else', async () => {
+        it('walks a member through subscribing and covers every member subcommand', async () => {
             (mockInteraction.options!.getSubcommand as any).mockReturnValue('help');
 
             await redeemCommand.execute(mockInteraction as any);
 
-            expect(helpText()).not.toContain('/mod redeem');
+            const text = helpText();
+            for (const name of ['subscribe', 'status', 'codes', 'edit', 'switch', 'preferences', 'unsubscribe']) {
+                expect(text).toContain(`/redeem ${name}`);
+            }
+            expect(text).toContain('nickname');
+            expect(text).toContain('STOVE membership number');
+            expect(mockInteraction.reply).toHaveBeenCalledWith(expect.objectContaining({ flags: MessageFlags.Ephemeral }));
+        });
+
+        it('keeps every field within Discord\'s 1024-character limit', async () => {
+            (mockInteraction.options!.getSubcommand as any).mockReturnValue('help');
+
+            await redeemCommand.execute(mockInteraction as any);
+
+            const fields = vi.mocked(EmbedBuilder).mock.results
+                .map(r => r.value as any)
+                .flatMap(e => e.addFields.mock.calls.flatMap((c: any[]) => c));
+            expect(fields.length).toBeGreaterThan(0);
+            for (const f of fields) expect(f.value.length).toBeLessThanOrEqual(1024);
         });
     });
 });
