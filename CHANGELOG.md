@@ -1,3 +1,10 @@
+## [2.32.1](https://github.com/mascarell/rapi-bot/compare/v2.32.0...v2.32.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **redeem:** make /redeem help member-friendly and drop the mod tools ([#285](https://github.com/mascarell/rapi-bot/issues/285)) ([9f28bef](https://github.com/mascarell/rapi-bot/commit/9f28befc67cfaffd248e9c419a4820c34a5db461))
+
 # [2.32.0](https://github.com/mascarell/rapi-bot/compare/v2.31.0...v2.32.0) (2026-12-13)
 
 
