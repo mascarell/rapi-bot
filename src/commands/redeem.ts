@@ -40,7 +40,6 @@ import {
 import { getGachaGuildConfigService } from '../services/gachaGuildConfigService';
 // Phase 1 & 2 utilities
 import { getAssetUrls } from '../config/assets.js';
-import { checkModPermission } from '../utils/permissionHelpers.js';
 import { gachaEmbed } from '../utils/embedTemplates.js';
 import { handleCommandError } from '../utils/commandErrorHandler.js';
 import { formatDate, parseExpirationDate, isExpiringSoon, isExpired } from '../utils/dateHelpers.js';
@@ -1708,101 +1707,62 @@ export async function handleCouponButton(interaction: ButtonInteraction): Promis
 }
 
 async function handleHelp(interaction: ChatInputCommandInteraction): Promise<void> {
-    const isMod = await checkModPermission(interaction);
-
+    // Member help only: moderator tools live under /mod and aren't listed here.
     const embed = new EmbedBuilder()
         .setColor(0x3498DB)
-        .setTitle('Coupon Redemption System Help')
-        .setDescription('Automatically redeem coupon codes for supported gacha games.')
-        .setTimestamp()
+        .setTitle('Coupon codes: how it works')
+        .setDescription('Rapi can redeem gacha coupon codes for you, or DM you when new ones drop. Setup takes a minute.')
         .setFooter({ text: 'Gacha Coupon System', iconURL: ASSET_URLS.rapiBot.thumbnail });
 
-    // User Commands Section
-    embed.addFields({
-        name: 'User Commands',
-        value: [
-            '`/redeem subscribe` - Subscribe to a game. Just pick the game: a form asks for anything else',
-            '`/redeem edit` - Change your account details without losing your subscription',
-            '`/redeem unsubscribe` - Unsubscribe from a game',
-            '`/redeem status` - View your subscription status',
-            '`/redeem codes` - View active coupon codes',
-            '`/redeem preferences` - Configure notification settings',
-            '`/redeem switch` - Switch between auto-redeem and notification modes',
-        ].join('\n'),
-    });
-
-    // Modes FAQ
-    embed.addFields({
-        name: 'Subscription Modes',
-        value: [
-            '**Auto-Redeem** (default): Bot redeems codes for you (Brown Dust 2, Chaos Zero Nightmare)',
-            '**Notification-Only**: Get DM alerts about new codes (all games)',
-        ].join('\n'),
-    });
-
-    // Game-Specific Info - Brown Dust 2
-    embed.addFields({
-        name: 'Brown Dust 2',
-        value: [
-            '**Important**: Use your **in-game nickname**, NOT your UID!',
-            'Find it in-game: Profile > Your display name',
-            'Auto-redemption runs every 6 hours + immediately when new codes are added',
-        ].join('\n'),
-    });
-
-    // Game-Specific Info - Chaos Zero Nightmare
-    embed.addFields({
-        name: 'Chaos Zero Nightmare',
-        value: [
-            'Needs three details, checked together by STOVE:',
-            '• **STOVE membership number**: Lobby > Account > Account Settings (use the copy button)',
-            '• **Character nickname**: top left of the Lobby, typed exactly',
-            '• **Server**: Global or Asia',
-            'When codes are active, the bot checks your details as you subscribe and lets you fix them.',
-            'iOS players can\'t redeem codes in game, so auto-redeem is the easy route.',
-        ].join('\n'),
-    });
-
-    // Game-Specific Info - Lost Sword
-    embed.addFields({
-        name: 'Lost Sword',
-        value: [
-            '**No account ID required** - Just subscribe to get notifications',
-            '**Notification-only mode** - Codes must be redeemed in-game',
-            'Redeem in-game: Settings > Account > Redeem Coupon',
-            'React with ✅ on DM notifications to mark codes as redeemed',
-        ].join('\n'),
-    });
-
-    // Preferences FAQ
-    embed.addFields({
-        name: 'Notification Preferences',
-        value: [
-            '**Expiration Warnings**: Daily alerts for codes expiring within 3 days',
-            '**Weekly Digest**: Sunday summary of unredeemed codes',
-            '**New Code Alerts**: Instant DM when new codes are added',
-        ].join('\n'),
-    });
-
-    // Mod Commands Section (only if user is mod)
-    if (isMod) {
-        embed.addFields({
-            name: 'Mod Commands',
+    embed.addFields(
+        {
+            name: '🚀 Get started',
             value: [
-                '`/mod redeem add` - Add a new coupon code (home server only)',
-                '`/mod redeem remove` - Deactivate a coupon code (home server only)',
-                '`/mod redeem list` - View all codes with stats',
-                '`/mod redeem trigger` - Manually trigger auto-redemption (home server only)',
-                '`/mod redeem scrape` - Fetch new codes from Gachafeed and BD2 Pulse (home server only)',
-                '`/mod redeem stats` - View analytics (home server only)',
-                '`/mod redeem subscribers` - View paginated list of subscribers (home server only)',
-                '`/mod redeem lookup` - View user subscription details (home server only)',
-                '`/mod redeem unsub` - Force unsubscribe a user (home server only)',
-                '`/mod redeem update` - Update user\'s game ID (home server only)',
-                '`/mod redeem reset` - Reset user\'s redeemed codes (home server only)',
+                '**1.** Type `/redeem subscribe` and pick your game.',
+                '**2.** Fill in the form that pops up (see below for what each game needs).',
+                '**3.** Done. New codes are redeemed for you as soon as they\'re added, and again every 6 hours.',
             ].join('\n'),
-        });
-    }
+        },
+        {
+            name: '🟢 Brown Dust 2 (auto-redeem)',
+            value: [
+                'Needs your **in-game nickname**, not your UID.',
+                'Find it in game: Profile > your display name.',
+            ].join('\n'),
+        },
+        {
+            name: '🟢 Chaos Zero Nightmare (auto-redeem)',
+            value: [
+                'Needs three details, checked together by STOVE:',
+                '• **STOVE membership number**: Lobby > Account > Account Settings (use the copy button)',
+                '• **Character nickname**: top left of the Lobby, typed exactly',
+                '• **Server**: Global or Asia',
+                'iOS players can\'t redeem codes in game, so auto-redeem is the easy route.',
+            ].join('\n'),
+        },
+        {
+            name: '🔔 Lost Sword (DM alerts only)',
+            value: [
+                'Nothing to fill in. You get a DM for each new code.',
+                'Redeem it in game: Settings > Account > Redeem Coupon, then react ✅ on the DM to mark it done.',
+            ].join('\n'),
+        },
+        {
+            name: '🧰 Handy commands',
+            value: [
+                '`/redeem status`: check what you\'re subscribed to',
+                '`/redeem codes`: see the codes that are active right now',
+                '`/redeem edit`: fix a typo in your details without resubscribing',
+                '`/redeem switch`: swap between auto-redeem and DM alerts',
+                '`/redeem preferences`: expiry warnings, a Sunday digest, new-code DMs',
+                '`/redeem unsubscribe`: stop for a game',
+            ].join('\n'),
+        },
+        {
+            name: '❓ Codes not going through?',
+            value: 'Nine times out of ten it\'s a typo in your details. Check them with `/redeem status` and fix them with `/redeem edit`.',
+        },
+    );
 
     await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
 }
